@@ -1,0 +1,36 @@
+#告诉git哪些文件不应该纳入版本管理
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+
+# 敏感配置
+.env
+.env.*
+!.env.example
+
+# 测试与日志
+.pytest_cache/
+.ruff_cache/
+*.log
+logs/
+
+# 视频与处理产物
+data/uploads/
+data/processed/
+data/cache/
+*.mp4
+*.wav
+*.mp3
+
+# 模型文件
+models/
+
+# 前端
+node_modules/
+dist/
