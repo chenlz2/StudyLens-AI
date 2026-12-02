@@ -34,3 +34,7 @@ models/
 # 前端
 node_modules/
 dist/
+
+#测试素材和生成产物
+data/input
+data/output
