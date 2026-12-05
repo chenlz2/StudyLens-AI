@@ -38,3 +38,5 @@ dist/
 #测试素材和生成产物
 data/input
 data/output
+
+.env
