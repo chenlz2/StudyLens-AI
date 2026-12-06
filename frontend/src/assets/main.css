@@ -1,0 +1,70 @@
+:root {
+  --sl-bg: #f5f7fb;
+  --sl-sidebar: #101828;
+  --sl-sidebar-active: #1d4ed8;
+  --sl-primary: #2563eb;
+  --sl-text: #1f2937;
+  --sl-muted: #6b7280;
+  --sl-border: #e5e7eb;
+  --sl-card: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  background: var(--sl-bg);
+  color: var(--sl-text);
+}
+
+.page {
+  padding: 24px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.page-title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.page-subtitle {
+  color: var(--sl-muted);
+  font-size: 13px;
+  margin-top: 6px;
+}
+
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.muted {
+  color: var(--sl-muted);
+}
+
+@media (max-width: 900px) {
+  .page {
+    padding: 16px;
+  }
+}
