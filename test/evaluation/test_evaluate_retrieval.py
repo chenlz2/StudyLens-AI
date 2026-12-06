@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
@@ -192,7 +193,7 @@ class TestEvaluateDataset(unittest.TestCase):
         self.assertAlmostEqual(s["mrr"], (1.0 + 0.0 + 0.0) / 3)
 
         # 元数据字段齐全
-        self.assertEqual(s["retrieval_mode"], "vector")
+        self.assertEqual(s["retrieval_mode"], "dense")
         self.assertEqual(s["embedding_model"], "text-embedding-v4")
         self.assertEqual(s["dataset_version"], "1.0")
         self.assertIsInstance(s["evaluated_at"], str)
@@ -243,6 +244,97 @@ class TestEvaluateDataset(unittest.TestCase):
         # 失败仍按 0 计入 Precision / MRR
         self.assertEqual(s["precision_avg"], 0.0)
         self.assertEqual(s["mrr"], 0.0)
+
+
+class TestRetrievalModes(unittest.TestCase):
+    """三种检索模式的接入方式"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dataset_path = os.path.join(self.tmp.name, "ds.json")
+        self.report_path = os.path.join(self.tmp.name, "report.json")
+
+        dataset = {
+            "version": "1.0",
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "course_id": "c1",
+                    "question": "已标注",
+                    "relevant_chunk_ids": [100],
+                    "label_status": "confirmed",
+                },
+            ],
+        }
+        with open(self.dataset_path, "w", encoding="utf-8") as f:
+            json.dump(dataset, f, ensure_ascii=False)
+
+    @patch("studylens.evaluation.evaluate_retrieval.retrieve")
+    def test_hybrid_mode_passes_parameters(self, mock_retrieve):
+        mock_retrieve.return_value = [{"id": 100}]
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path, mode="hybrid",
+            candidates=20, rrf_k=40,
+        )
+
+        kwargs = mock_retrieve.call_args.kwargs
+        self.assertEqual(kwargs["mode"], "hybrid")
+        self.assertEqual(kwargs["candidates"], 20)
+        self.assertEqual(kwargs["rrf_k"], 40)
+
+        summary = report["summary"]
+        self.assertEqual(summary["retrieval_mode"], "hybrid")
+        self.assertEqual(summary["retrieval_params"], {"candidates": 20, "rrf_k": 40})
+
+    @patch("studylens.evaluation.evaluate_retrieval.retrieve")
+    def test_bm25_mode_has_no_embedding_model(self, mock_retrieve):
+        mock_retrieve.return_value = [{"id": 100}]
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path, mode="bm25",
+        )
+
+        kwargs = mock_retrieve.call_args.kwargs
+        self.assertEqual(kwargs["mode"], "bm25")
+        self.assertIsNone(report["summary"]["embedding_model"])
+        self.assertIsNone(report["summary"]["retrieval_params"])
+
+    @patch("studylens.evaluation.evaluate_retrieval.retrieve")
+    def test_dense_mode_does_not_pass_mode_kwarg(self, mock_retrieve):
+        """dense 直接复用原有 retrieve，保持基线调用方式不变。"""
+        mock_retrieve.return_value = [{"id": 100}]
+
+        er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path, mode="dense",
+        )
+
+        kwargs = mock_retrieve.call_args.kwargs
+        self.assertNotIn("mode", kwargs)
+
+    def test_invalid_mode_raises(self):
+        with self.assertRaises(ValueError):
+            er.evaluate_dataset(
+                self.dataset_path, top_k=5,
+                output_path=self.report_path, mode="unknown",
+            )
+
+    def test_default_output_path_never_overwrites_baseline(self):
+        dense_path = er._default_output_path("dense", 5)
+
+        self.assertEqual(
+            dense_path,
+            os.path.join("data", "evaluation", "results", "dense_top5.json"),
+        )
+        self.assertNotIn("baseline_dense_top5", dense_path)
+        self.assertEqual(
+            er._default_output_path("hybrid", 5),
+            os.path.join("data", "evaluation", "results", "hybrid_top5.json"),
+        )
 
 
 if __name__ == "__main__":

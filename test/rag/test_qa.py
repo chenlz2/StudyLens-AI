@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
+from studylens.config import RETRIEVAL_MODE
 from studylens.rag.qa import (
     INSUFFICIENT_ANSWER,
     answer_question,
@@ -135,11 +136,11 @@ class TestAnswerQuestionEmptyResult(unittest.TestCase):
 
         answer_question(QUESTION, REAL_COURSE_ID, top_k=3)
 
-        mock_retrieve.assert_called_once_with(
-            QUESTION,
-            REAL_COURSE_ID,
-            top_k=3,
-        )
+        args, kwargs = mock_retrieve.call_args
+        self.assertEqual(args, (QUESTION, REAL_COURSE_ID))
+        self.assertEqual(kwargs["top_k"], 3)
+        # 未显式指定时使用配置中的默认检索模式（默认为 dense）
+        self.assertEqual(kwargs["mode"], RETRIEVAL_MODE)
 
 
 class TestAnswerQuestionFlow(unittest.TestCase):
@@ -192,6 +193,7 @@ class TestAnswerQuestionFlow(unittest.TestCase):
             "course_id",
             "text",
             "score",
+            "score_type",
             "source",
             "start_time",
             "end_time",

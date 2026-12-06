@@ -42,4 +42,7 @@ data/output
 # 评估数据（含真实课程文本与标注，不纳入版本管理）
 data/evaluation/
 
+# 双库同步失败台账（运行时状态，不纳入版本管理）
+data/sync/
+
 .env

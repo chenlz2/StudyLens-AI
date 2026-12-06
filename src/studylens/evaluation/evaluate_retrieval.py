@@ -1,13 +1,14 @@
 """
-RAG 检索批量评估（基线，仅向量检索）
+RAG 检索批量评估（支持 dense / bm25 / hybrid 三种模式）
 
 复用 studylens.rag.retriever.retrieve()，不修改现有 RAG 核心逻辑。
 
 评估口径：
 - 只评估 label_status == "confirmed" 的问题；pending 问题只统计、不检索。
 - 每条结果记录实际返回的 Chunk ID、指标、耗时和异常信息，失败不静默忽略。
-- 所有 Chunk ID 统一转成字符串，避免大整数精度问题，也方便后续混合检索
-  阶段复用同一批标注。
+- 所有 Chunk ID 统一转成字符串，避免大整数精度问题，混合检索阶段复用同一批标注。
+- 不同模式分别输出报告，默认写到 data/evaluation/results/{mode}_top{k}.json，
+  不会覆盖已有的 baseline_dense_top5.json。
 
 运行方式见本文件 main() 的 argparse 说明；真实评估会调用 Embedding API
 并只读查询 Milvus，需先启动服务。
@@ -19,12 +20,17 @@ import time
 from datetime import datetime, timezone
 
 from studylens.rag.embedding import MODEL_NAME as EMBEDDING_MODEL
+from studylens.rag.hybrid_retriever import (
+    DEFAULT_CANDIDATES,
+    DEFAULT_RRF_K,
+    VALID_MODES,
+)
 from studylens.rag.retriever import retrieve
 
 from studylens.evaluation import metrics
 
-# 本阶段检索模式：纯向量检索。后续混合检索阶段会改为 "hybrid" 等。
-RETRIEVAL_MODE = "vector"
+# 默认检索模式：dense（保持与已有基线一致，混合检索暂不作为默认）
+RETRIEVAL_MODE = "dense"
 
 # 数据集版本：用于区分不同批次的人工标注。
 DEFAULT_DATASET_VERSION = "1.0"
@@ -126,7 +132,10 @@ def evaluate_question(item, top_k, retrieve_fn=retrieve):
     return result
 
 
-def _build_summary(dataset_path, version, questions, results, top_k):
+def _build_summary(
+    dataset_path, version, questions, results, top_k,
+    mode=RETRIEVAL_MODE, candidates=DEFAULT_CANDIDATES, rrf_k=DEFAULT_RRF_K,
+):
     confirmed = [q for q in questions if q.get("label_status") == LABEL_CONFIRMED]
     pending = [q for q in questions if q.get("label_status") != LABEL_CONFIRMED]
 
@@ -155,8 +164,14 @@ def _build_summary(dataset_path, version, questions, results, top_k):
     mrr = (sum(rrs) / len(rrs)) if rrs else 0.0
 
     return {
-        "retrieval_mode": RETRIEVAL_MODE,
-        "embedding_model": EMBEDDING_MODEL,
+        "retrieval_mode": mode,
+        # bm25 模式不调用 Embedding，这里显式置空，避免误读
+        "embedding_model": EMBEDDING_MODEL if mode != "bm25" else None,
+        # 仅 hybrid 模式记录融合参数，方便复现
+        "retrieval_params": (
+            {"candidates": candidates, "rrf_k": rrf_k}
+            if mode == "hybrid" else None
+        ),
         "dataset_version": version,
         "dataset_path": os.path.abspath(dataset_path),
         "top_k": top_k,
@@ -173,15 +188,58 @@ def _build_summary(dataset_path, version, questions, results, top_k):
     }
 
 
-def evaluate_dataset(dataset_path, top_k=5, output_path=None, retrieve_fn=retrieve):
+def _default_output_path(mode, top_k):
+    """
+    默认报告路径：按模式区分文件名，避免不同实验互相覆盖。
+
+    dense 模式输出 dense_top5.json，不会覆盖已有的 baseline_dense_top5.json。
+    """
+    return os.path.join("data", "evaluation", "results", f"{mode}_top{top_k}.json")
+
+
+def _default_retrieve(mode, candidates, rrf_k):
+    """
+    按模式构造默认检索函数。
+
+    - dense：直接复用原有 retrieve（保持基线行为）；
+    - bm25 / hybrid：把模式参数绑定进闭包，保持 evaluate_question 的调用签名不变。
+    """
+    if mode == "dense":
+        return retrieve
+
+    def _retrieve(question, course_id, top_k=5):
+        return retrieve(
+            question,
+            course_id,
+            top_k=top_k,
+            mode=mode,
+            candidates=candidates,
+            rrf_k=rrf_k,
+        )
+
+    return _retrieve
+
+
+def evaluate_dataset(
+    dataset_path,
+    top_k=5,
+    output_path=None,
+    retrieve_fn=None,
+    mode=RETRIEVAL_MODE,
+    candidates=DEFAULT_CANDIDATES,
+    rrf_k=DEFAULT_RRF_K,
+):
     """
     批量评估数据集并保存 JSON 报告。
 
     Args:
         dataset_path: 数据集 JSON 路径
         top_k: 检索 Top-K，默认 5
-        output_path: 报告输出路径，默认 data/evaluation/report.json
-        retrieve_fn: 检索函数，默认复用真实 retrieve()；测试时可注入 Mock
+        output_path: 报告输出路径，默认 data/evaluation/results/{mode}_top{k}.json
+        retrieve_fn: 检索函数，默认按模式复用真实 retrieve()；测试时可注入 Mock
+        mode: 检索模式，dense / bm25 / hybrid
+        candidates: hybrid 模式每一路的候选数量
+        rrf_k: hybrid 模式 RRF 的平滑参数
 
     Returns:
         dict: 完整评估报告
@@ -189,15 +247,24 @@ def evaluate_dataset(dataset_path, top_k=5, output_path=None, retrieve_fn=retrie
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
         raise ValueError("top_k 必须是大于 0 的整数")
 
+    if mode not in VALID_MODES:
+        raise ValueError(f"不支持的检索模式：{mode!r}，可选 {VALID_MODES}")
+
     version, questions = load_dataset(dataset_path)
 
+    if retrieve_fn is None:
+        retrieve_fn = _default_retrieve(mode, candidates, rrf_k)
+
     results = [evaluate_question(item, top_k, retrieve_fn=retrieve_fn) for item in questions]
-    summary = _build_summary(dataset_path, version, questions, results, top_k)
+    summary = _build_summary(
+        dataset_path, version, questions, results, top_k,
+        mode=mode, candidates=candidates, rrf_k=rrf_k,
+    )
 
     report = {"summary": summary, "results": results}
 
     if output_path is None:
-        output_path = os.path.join("data", "evaluation", "report.json")
+        output_path = _default_output_path(mode, top_k)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
@@ -206,7 +273,9 @@ def evaluate_dataset(dataset_path, top_k=5, output_path=None, retrieve_fn=retrie
 
 
 def main():
-    parser = argparse.ArgumentParser(description="StudyLens-AI RAG 检索基线评估")
+    parser = argparse.ArgumentParser(
+        description="StudyLens-AI RAG 检索评估（dense / bm25 / hybrid）"
+    )
     parser.add_argument(
         "--dataset",
         default=os.path.join("data", "evaluation", "dataset.json"),
@@ -214,18 +283,47 @@ def main():
     )
     parser.add_argument("--top-k", type=int, default=5, help="检索 Top-K，默认 5")
     parser.add_argument(
+        "--mode",
+        choices=list(VALID_MODES),
+        default=RETRIEVAL_MODE,
+        help="检索模式，默认 dense",
+    )
+    parser.add_argument(
+        "--candidates",
+        type=int,
+        default=DEFAULT_CANDIDATES,
+        help=f"hybrid 每一路候选数量，默认 {DEFAULT_CANDIDATES}",
+    )
+    parser.add_argument(
+        "--rrf-k",
+        type=int,
+        default=DEFAULT_RRF_K,
+        help=f"hybrid RRF 平滑参数，默认 {DEFAULT_RRF_K}",
+    )
+    parser.add_argument(
         "--output",
         default=None,
-        help="评估报告输出路径，默认 data/evaluation/report.json",
+        help="评估报告输出路径，默认 data/evaluation/results/{mode}_top{k}.json",
     )
     args = parser.parse_args()
 
-    report = evaluate_dataset(args.dataset, top_k=args.top_k, output_path=args.output)
+    report = evaluate_dataset(
+        args.dataset,
+        top_k=args.top_k,
+        output_path=args.output,
+        mode=args.mode,
+        candidates=args.candidates,
+        rrf_k=args.rrf_k,
+    )
 
     summary = report["summary"]
+    output_path = args.output or _default_output_path(args.mode, args.top_k)
+
     print("=== RAG 检索评估完成 ===")
     print(f"检索模式     : {summary['retrieval_mode']}")
     print(f"Embedding 模型: {summary['embedding_model']}")
+    if summary["retrieval_params"]:
+        print(f"融合参数     : {summary['retrieval_params']}")
     print(f"数据集版本   : {summary['dataset_version']}")
     print(f"Top-K        : {summary['top_k']}")
     print(f"题目总数     : {summary['total_questions']} "
@@ -236,7 +334,7 @@ def main():
           f"(不适用 {summary['recall_not_applicable_count']} 题)")
     print(f"Precision@{summary['top_k']} 平均: {summary['precision_avg']}")
     print(f"MRR          : {summary['mrr']}")
-    print(f"报告已保存   : {os.path.abspath(args.output or os.path.join('data', 'evaluation', 'report.json'))}")
+    print(f"报告已保存   : {os.path.abspath(output_path)}")
 
 
 if __name__ == "__main__":

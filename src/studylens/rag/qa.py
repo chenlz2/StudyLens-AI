@@ -7,6 +7,7 @@
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from studylens.config import RETRIEVAL_MODE
 from studylens.rag.llm import get_chat_model
 from studylens.rag.retriever import retrieve
 
@@ -59,33 +60,47 @@ def build_prompt():
     ])
 
 
-def answer_question(question, course_id, top_k=5):
+def answer_question(question, course_id, top_k=5, mode=None):
     """
     基于指定课程资料回答用户问题。
 
+    Args:
+        mode: 检索模式，dense / bm25 / hybrid；
+              为 None 时使用配置项 RETRIEVAL_MODE（默认 dense），
+              保证不显式传参时行为与之前一致。
+
     Returns:
-        dict: question、answer、course_id、sources
+        dict: question、answer、course_id、retrieval_mode、sources
         sources 是候选参考资料，来自真实检索结果，
         不代表模型一定引用了其中每一条。
+
+        注意 score 的含义随模式变化，必须结合 score_type 解读：
+        - cosine：余弦相似度，[-1, 1]，越大越相似
+        - bm25  ：关键词得分，无固定上界，不是相似度
+        - rrf   ：融合排序分，只表示排序结果，不是概率或准确率
     """
 
-    # ① 复用 Retriever：参数校验、向量化、限定课程检索都由它完成
-    results = retrieve(question, course_id, top_k=top_k)
+    # ① 未显式指定时使用配置中的检索模式
+    active_mode = mode or RETRIEVAL_MODE
 
-    # ② 没有检索到资料时直接返回，不调用 LLM
+    # ② 复用 Retriever：参数校验、向量化、限定课程检索都由它完成
+    results = retrieve(question, course_id, top_k=top_k, mode=active_mode)
+
+    # ③ 没有检索到资料时直接返回，不调用 LLM
     if not results:
         return {
             "question": question,
             "answer": INSUFFICIENT_ANSWER,
             "course_id": course_id,
+            "retrieval_mode": active_mode,
             "sources": [],
         }
 
-    # ③ 组织上下文并构建提示词
+    # ④ 组织上下文并构建提示词
     context = build_context(results)
     prompt = build_prompt()
 
-    # ④ 使用 LCEL 串联：Prompt → 模型 → 字符串解析
+    # ⑤ 使用 LCEL 串联：Prompt → 模型 → 字符串解析
     model = get_chat_model()
     chain = prompt | model | StrOutputParser()
     answer = chain.invoke({
@@ -93,7 +108,7 @@ def answer_question(question, course_id, top_k=5):
         "question": question,
     })
 
-    # ⑤ 来源完全由真实检索结果构建，不让模型生成时间戳
+    # ⑥ 来源完全由真实检索结果构建，不让模型生成时间戳
     sources = [
         {
             # Milvus INT64 主键统一转成字符串，避免前端 JS 精度丢失
@@ -105,7 +120,9 @@ def answer_question(question, course_id, top_k=5):
             # 保留课程标识，前端可据此校验课程过滤是否正确
             "course_id": record.get("course_id"),
             "text": record.get("text"),
+            # score 必须配合 score_type 解读，避免把 BM25/RRF 当成余弦相似度
             "score": record.get("score"),
+            "score_type": record.get("score_type", "cosine"),
             "source": record.get("source"),
             "start_time": record.get("start_time"),
             "end_time": record.get("end_time"),
@@ -117,5 +134,6 @@ def answer_question(question, course_id, top_k=5):
         "question": question,
         "answer": answer,
         "course_id": course_id,
+        "retrieval_mode": active_mode,
         "sources": sources,
     }

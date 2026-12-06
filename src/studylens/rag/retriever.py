@@ -2,13 +2,32 @@
 课程检索（Retriever）模块
 
 只负责“问题 → 向量 → 限定课程检索 → 统一结果结构”，
-不生成 LLM 回答，也不做混合检索。
+不生成 LLM 回答。
+
+支持三种检索模式：
+- dense：原有语义检索（默认，行为与之前完全一致）；
+- bm25：Milvus 原生 BM25 关键词检索；
+- hybrid：Dense + BM25 + RRFRanker 融合检索。
+默认模式仍是 dense，混合检索待迁移验证通过后再切换。
 """
 from studylens.rag.embedding import embed_query, search_vectors
+from studylens.rag.hybrid_retriever import (
+    DEFAULT_CANDIDATES,
+    DEFAULT_RRF_K,
+    VALID_MODES,
+    retrieve_hybrid,
+)
 from studylens.rag.vector_store import build_course_filter, connect_milvus
 
 
-def retrieve(question, course_id, top_k=5):
+def retrieve(
+    question,
+    course_id,
+    top_k=5,
+    mode="dense",
+    candidates=DEFAULT_CANDIDATES,
+    rrf_k=DEFAULT_RRF_K,
+):
     """
     在指定课程内检索与问题最相关的课程片段。
 
@@ -16,10 +35,14 @@ def retrieve(question, course_id, top_k=5):
         question: 用户问题
         course_id: 课程唯一标识，只在该课程范围内检索
         top_k: 返回的最相关结果数量
+        mode: 检索模式，dense / bm25 / hybrid，默认 dense
+        candidates: hybrid 模式下每一路的候选数量
+        rrf_k: hybrid 模式下 RRF 的平滑参数，默认 60
 
     Returns:
         list[dict]，每条包含：
             id、text、score、course_id、source、start_time、end_time
+        bm25 / hybrid 模式额外带 score_type、dense_score、bm25_score、rrf_score
     """
 
     # ① 校验用户问题
@@ -33,13 +56,28 @@ def retrieve(question, course_id, top_k=5):
     if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k <= 0:
         raise ValueError("top_k 必须是大于 0 的整数")
 
-    # ④ 调用已有函数，把问题转换为向量
+    # ④ 校验检索模式
+    if mode not in VALID_MODES:
+        raise ValueError(f"不支持的检索模式：{mode!r}，可选 {VALID_MODES}")
+
+    # ⑤ 非 dense 模式交给混合检索模块，dense 保持原有逻辑不变
+    if mode != "dense":
+        return retrieve_hybrid(
+            question,
+            course_id,
+            top_k=top_k,
+            mode=mode,
+            candidates=candidates,
+            rrf_k=rrf_k,
+        )
+
+    # ⑥ 调用已有函数，把问题转换为向量
     query_vector = embed_query(question)
 
-    # ⑤ 连接 Milvus，并确保无论如何都关闭连接
+    # ⑦ 连接 Milvus，并确保无论如何都关闭连接
     client = connect_milvus()
     try:
-        # ⑥ 复用已有向量搜索，限定指定课程
+        # ⑧ 复用已有向量搜索，限定指定课程
         raw_results = search_vectors(
             client,
             query_vector,
@@ -47,7 +85,7 @@ def retrieve(question, course_id, top_k=5):
             course_id=course_id,
         )
 
-        # ⑦ 整理 Milvus 原始结果
+        # ⑨ 整理 Milvus 原始结果
         return _normalize_results(raw_results)
 
     finally:

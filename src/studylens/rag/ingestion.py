@@ -10,12 +10,16 @@ from typing import Union
 from studylens.rag.document_loader import load_documents
 from studylens.rag.chunker import process_documents
 from studylens.rag.embedding import embed_documents
+from studylens.rag.hybrid_store import (
+    SyncError,
+    hybrid_course_exists,
+    write_course_chunks,
+)
+from studylens.rag.sync_status import record_failure
 from studylens.rag.vector_store import (
     COLLECTION_NAME,
     build_course_filter,
     connect_milvus,
-    create_course_collection,
-    insert_records,
 )
 
 
@@ -49,21 +53,23 @@ def ingest_course(
     course_id: str,
 ) -> dict:
     """
-    将一份课程转录 JSON 自动入库到 Milvus。
+    将一份课程转录 JSON 自动入库到两个 Milvus Collection。
 
     完整流程：
-        加载文档 → 合并切片 → 检查重复 → 生成向量 → 校验数量 →
-        组装记录 → 写入 Milvus → 返回统计信息。
+        加载文档 → 合并切片 → 两库重复检查 → 生成向量（仅一次）→
+        校验数量 → 组装记录 → 双库写入并校验 → 返回统计信息。
 
     Args:
         transcript_path: ASR 转录 JSON 文件路径
-        course_id: 课程唯一标识，已存在时拒绝重复入库（不删除、不覆盖）
+        course_id: 课程唯一标识，任一库已存在时拒绝重复入库
 
     Returns:
         dict:
             - document_count: 原始 Document 数量
             - chunk_count: 切片后的 Chunk 数量
-            - inserted_count: 成功插入 Milvus 的数量
+            - inserted_count: 成功插入旧库的数量（与新库一致）
+            - hybrid_inserted: 成功插入新库的数量
+            - sync_status: "ok" 表示两库校验通过
     """
     # ① 加载转录 JSON，得到原始 Document 列表
     documents = load_documents(transcript_path)
@@ -74,15 +80,15 @@ def ingest_course(
     # ③ 连接 Milvus（用 try / finally 保证连接一定关闭）
     client = connect_milvus()
     try:
-        # ④ 在调用 Embedding 之前检查课程是否已存在
-        #    已存在则直接拒绝，不删除、不覆盖已有数据
-        if course_exists(client, course_id):
+        # ④ 在调用 Embedding 之前检查两个 Collection 是否已有该课程
+        #    任一库已有数据都拒绝，避免重复插入或只写一半
+        if course_exists(client, course_id) or hybrid_course_exists(client, course_id):
             raise ValueError(
                 f"课程 ID 已存在：{course_id}，拒绝重复入库。"
-                "如需重新入库，请先手动删除该课程的数据。"
+                "如只有单库有数据，请先用 repair 脚本补齐，不要重复入库。"
             )
 
-        # ⑤ 提取所有 Chunk 的文本，批量生成向量
+        # ⑤ 提取所有 Chunk 的文本，批量生成向量（全流程只调用一次 Embedding）
         texts = [chunk.page_content for chunk in chunks]
         vectors = embed_documents(texts)
 
@@ -102,17 +108,21 @@ def ingest_course(
                 "metadata": chunk.metadata,
             })
 
-        # ⑧ 确保 Collection 存在（幂等，已存在则跳过），然后批量插入
-        create_course_collection(client)
-        result = insert_records(client, records, course_id)
+        # ⑧ 双库写入：同一批主键写入旧库与新库，并做一致性校验
+        try:
+            write_result = write_course_chunks(client, records, course_id)
+        except SyncError as exc:
+            # 旧库已写入但新库失败：只记录待修复状态，不删除任何数据
+            record_failure(course_id, str(exc), exc.detail)
+            raise
 
-        # ⑨ 统计成功插入数量并返回
-        inserted_count = result["insert_count"] if result else 0
-
+        # ⑨ 统计成功插入数量并返回（两库数量已校验一致）
         return {
             "document_count": len(documents),
             "chunk_count": len(chunks),
-            "inserted_count": inserted_count,
+            "inserted_count": write_result["dense_inserted"],
+            "hybrid_inserted": write_result["hybrid_inserted"],
+            "sync_status": "ok",
         }
 
     finally:
