@@ -20,7 +20,6 @@ def load_documents(json_path: Path) -> list[Document]:
     #创建Document列表
     documents=[]
     for segment in segments:
-        print(segment)
         #创建Document
         doc=Document(
             page_content=segment["text"],

@@ -96,7 +96,14 @@ def answer_question(question, course_id, top_k=5):
     # ⑤ 来源完全由真实检索结果构建，不让模型生成时间戳
     sources = [
         {
-            "id": record.get("id"),
+            # Milvus INT64 主键统一转成字符串，避免前端 JS 精度丢失
+            "id": (
+                str(record.get("id"))
+                if record.get("id") is not None
+                else None
+            ),
+            # 保留课程标识，前端可据此校验课程过滤是否正确
+            "course_id": record.get("course_id"),
             "text": record.get("text"),
             "score": record.get("score"),
             "source": record.get("source"),

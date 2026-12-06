@@ -166,12 +166,41 @@ class TestAnswerQuestionFlow(unittest.TestCase):
 
         # 来源来自真实检索结果，数量与顺序保持一致
         self.assertEqual(len(result["sources"]), 2)
-        self.assertEqual(result["sources"][0]["id"], 1)
+        # Milvus 主键对外统一为字符串，避免前端大整数精度丢失
+        self.assertEqual(result["sources"][0]["id"], "1")
         self.assertEqual(result["sources"][0]["start_time"], 0.72)
         self.assertEqual(result["sources"][0]["end_time"], 65.04)
-        self.assertEqual(result["sources"][1]["id"], 2)
+        self.assertEqual(result["sources"][1]["id"], "2")
         self.assertEqual(result["sources"][1]["start_time"], 66.28)
         self.assertEqual(result["sources"][1]["end_time"], 131.36)
+
+    @patch("studylens.rag.qa.get_chat_model")
+    @patch("studylens.rag.qa.retrieve")
+    def test_sources_keep_course_id_and_all_fields(
+        self, mock_retrieve, mock_get_model
+    ):
+        """sources 必须完整保留检索结果的 7 个字段，且 course_id 不丢失"""
+        mock_retrieve.return_value = make_results()
+        mock_get_model.return_value = RunnableLambda(
+            lambda _: AIMessage(content="回答")
+        )
+
+        result = answer_question(QUESTION, REAL_COURSE_ID, top_k=2)
+
+        expected_keys = {
+            "id",
+            "course_id",
+            "text",
+            "score",
+            "source",
+            "start_time",
+            "end_time",
+        }
+        for source in result["sources"]:
+            self.assertEqual(set(source.keys()), expected_keys)
+            # 课程过滤正确性：每条来源都应属于请求的课程
+            self.assertEqual(source["course_id"], REAL_COURSE_ID)
+            self.assertIsInstance(source["id"], str)
 
     @patch("studylens.rag.qa.get_chat_model")
     @patch("studylens.rag.qa.retrieve")
