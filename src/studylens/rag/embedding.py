@@ -23,7 +23,6 @@ def get_embedding_client():
         api_key=api_key,
         base_url=base_url,
     )
-    return  client
 
 def embed_documents(tests:List[str],batch_size=10):
     '''批量向量化文档'''

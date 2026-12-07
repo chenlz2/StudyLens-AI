@@ -3,14 +3,16 @@ import re
 
 from pymilvus import MilvusClient, DataType
 
+from studylens.settings import settings
+
 
 # ==============================
-# Milvus 配置
+# Milvus 配置（默认值见 settings.py，可通过环境变量覆盖）
 # ==============================
 
-MILVUS_URI = "http://127.0.0.1:19530"
+MILVUS_URI = settings.milvus_uri
 
-COLLECTION_NAME = "studylens_course_chunks"
+COLLECTION_NAME = settings.milvus_collection
 
 VECTOR_DIMENSION = 1024
 

@@ -5,6 +5,11 @@ __pycache__/
 .venv/
 venv/
 
+# Python 打包产物
+*.egg-info/
+build/
+dist/
+
 # IDE
 .idea/
 .vscode/

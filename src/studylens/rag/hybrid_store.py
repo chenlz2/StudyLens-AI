@@ -22,9 +22,10 @@ from studylens.rag.vector_store import (
     create_course_collection,
     insert_records,
 )
+from studylens.settings import settings
 
 # 新的混合检索 Collection，旧 Collection 原样保留
-HYBRID_COLLECTION_NAME = "studylens_course_chunks_hybrid_v1"
+HYBRID_COLLECTION_NAME = settings.milvus_hybrid_collection
 
 # 稀疏向量字段名，由 BM25 Function 自动写入
 SPARSE_FIELD_NAME = "sparse_vector"

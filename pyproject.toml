@@ -1,0 +1,82 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studylens-ai"
+version = "0.1.0"
+description = "基于课程视频转录、向量检索与 RAG 问答的本地智能学习平台"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+
+# 运行时依赖：与当前验证通过的本地环境保持一致，避免版本漂移。
+dependencies = [
+    "fastapi==0.165.1",
+    "uvicorn==0.55.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "SQLAlchemy==2.1.10",
+    "alembic==1.20.1",
+    "PyMySQL==1.2.4",
+    "python-multipart==0.0.34",
+    "python-dotenv==1.2.4",
+    "openai==3.63.0",
+    "langchain-core==1.9.1",
+    "langchain-openai==1.8.7",
+    "langchain-text-splitters==1.2.0",
+    "pymilvus==3.0.4",
+    "requests==2.34.2",
+    "faster-whisper==1.2.1",
+    "numpy==2.4.6",
+]
+
+[project.optional-dependencies]
+# 本地开发与 CI 使用的工具依赖。
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+    "httpx==0.29.0",
+]
+# P2 起才会安装；版本在接入时按实际验证结果锁定。
+agent = [
+    "langgraph>=1.0",
+    "langchain>=1.0",
+    "langchain-mcp-adapters>=0.2",
+    "langfuse>=3.0",
+    "redis>=5.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["studylens*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["test"]
+addopts = "-ra"
+markers = [
+    "manual: 需要真实视频、Whisper 模型或付费 API 的手动测试",
+    "integration: 需要真实 MySQL / Milvus 的集成测试",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = [
+    ".git",
+    ".venv",
+    "data",
+    "frontend",
+    "alembic/versions",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# 以下为保留的手动验证脚本：先调整 sys.path 再导入，E402 属于预期写法
+"test/asr/test_cuda_dll.py" = ["E402"]
+"test/asr/test_transcribe.py" = ["E402"]
+"test/meidia/test_document_splitter.py" = ["E402"]
+"test/rag/test_repair_sync.py" = ["E402"]

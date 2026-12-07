@@ -63,7 +63,7 @@ StudyLens-AI 面向技术课程学习场景，将课程视频处理为带时间�
 | 向量数据库 | Milvus、PyMilvus，通过本地 SSH 隧道访问 |
 | 前端 | Vue 3、TypeScript、Vite、Vue Router、Element Plus、Axios |
 | 前端内容安全 | markdown-it、DOMPurify |
-| 自动化验证 | Python 标准库 unittest、Mock、SQLite 内存库、vue-tsc、Vite build |
+| 自动化验证 | pytest、Python unittest、Mock、SQLite 内存库、vue-tsc、Vite build |
 
 ## 架构与数据流
 
@@ -133,9 +133,13 @@ Studylens-AI/
 - 已根据 `configs/.env.example` 准备本地 `.env`。真实 `.env`、密码、API Key 不纳入版本管理。
 - 上传入库和 RAG 问答会分别调用真实 Embedding/Chat API，需自行配置合法额度；启动服务本身不会自动调用这些接口。
 
-首次安装前端依赖：
+首次安装后端与前端依赖：
 
 ```powershell
+# 后端（项目根目录，使用 studylens 环境对应的 Python）
+python -m pip install -e ".[dev]"
+
+# 前端
 cd frontend
 npm ci
 ```
@@ -201,7 +205,21 @@ npm run typecheck
 npm run build
 ```
 
-后端安全测试使用 unittest、Mock、SQLite 内存库和临时目录，不访问真实 MySQL/Milvus，不调用付费 API，不处理真实视频。V1 验收执行的测试文件为：
+后端安全测试使用 pytest、unittest、Mock、SQLite 内存库和临时目录，默认不访问真实 MySQL/Milvus，不调用付费 API，不处理真实视频：
+
+```powershell
+# 项目根目录执行；test/conftest.py 默认跳过手动与真实服务脚本
+python -m pytest -q
+```
+
+需要运行全部历史手动脚本时，显式开启：
+
+```powershell
+$env:STUDYLENS_RUN_HEAVY_TESTS="1"
+python -m pytest -q
+```
+
+V1 验收执行的测试文件为：
 
 - `test/db/test_db.py`
 - `test/pipeline/test_pipeline.py`
@@ -212,7 +230,15 @@ npm run build
 - `test/rag/test_qa.py`
 - `test/rag/test_vector_management.py`
 
-`test/` 中还保留了早期手动验证脚本。部分脚本会在导入时加载 Whisper、调用真实 Embedding/LLM、连接或写入 Milvus，**不能用无条件全目录 discovery 的方式运行，也不属于本次自动化测试范围**。
+`test/` 中还保留了早期手动验证脚本。部分脚本会在导入时加载 Whisper、调用真实 Embedding/LLM、连接或写入 Milvus，**默认已由 `test/conftest.py` 排除，不属于自动化测试范围**。
+
+代码风格检查：
+
+```powershell
+python -m ruff check src test
+```
+
+CI 配置位于 `.github/workflows/ci.yml`，会执行 ruff 与安全测试。
 
 ## 当前限制与后续优化
 

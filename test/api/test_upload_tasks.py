@@ -45,8 +45,6 @@ def override_get_db():
         db.close()
 
 
-app.dependency_overrides[get_db] = override_get_db
-
 COMPLETED_RESULT = {
     "status": "completed",
     "stage": "done",
@@ -64,6 +62,8 @@ class FeatureTestBase(unittest.TestCase):
     def setUp(self):
         Base.metadata.drop_all(engine)
         Base.metadata.create_all(engine)
+        # 在用例内安装覆盖，避免多个测试模块导入时互相覆盖全局依赖
+        app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
         self.db = TestingSession()
 
@@ -95,6 +95,7 @@ class FeatureTestBase(unittest.TestCase):
 
     def tearDown(self):
         patch.stopall()
+        app.dependency_overrides.pop(get_db, None)
         self.db.close()
         self.tmp.cleanup()
 
