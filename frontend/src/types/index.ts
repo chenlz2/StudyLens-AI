@@ -47,6 +47,10 @@ export interface QASource {
   course_id: string | null
   text: string | null
   score: number | null
+  // 分数类型：cosine / bm25 / rrf，score 必须结合它解读
+  score_type?: string | null
+  // hybrid_rerank 模式下的重排分数（原始召回分仍在 score）
+  rerank_score?: number | null
   source: string | null
   start_time: number | null
   end_time: number | null
@@ -56,6 +60,8 @@ export interface QAResponse {
   question: string
   answer: string
   course_id: string
+  // 本次实际使用的检索模式：dense / bm25 / hybrid / hybrid_rerank
+  retrieval_mode?: string | null
   sources: QASource[]
 }
 

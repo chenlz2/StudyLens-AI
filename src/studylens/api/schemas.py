@@ -9,6 +9,7 @@ from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from studylens.rag.vector_store import build_course_filter
+from studylens.settings import RETRIEVAL_MODES
 
 # top_k 上限，避免一次请求返回过多片段
 MAX_TOP_K = 20
@@ -86,7 +87,97 @@ class QAResponse(BaseModel):
     question: str
     answer: str
     course_id: str
+    # 本次实际使用的检索模式，避免新增字段被响应模型过滤
+    retrieval_mode: Optional[str] = None
     sources: List[SourceItem] = Field(default_factory=list)
+
+
+# ========== 课程问答 V2：证据与引用 ==========
+
+
+class QAAnswerRequest(QARequest):
+    """V2 问答请求，额外允许显式指定检索模式"""
+
+    mode: Optional[str] = Field(
+        default=None,
+        description="检索模式：dense / bm25 / hybrid / hybrid_rerank",
+    )
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value):
+        """非法模式在请求层直接拒绝，不进入检索流程"""
+        if value is None:
+            return None
+
+        mode = value.strip().lower()
+        if mode not in RETRIEVAL_MODES:
+            raise ValueError(
+                f"不支持的检索模式：{value!r}，可选 {' / '.join(RETRIEVAL_MODES)}"
+            )
+        return mode
+
+
+class EvidenceItem(BaseModel):
+    """检索候选证据，不等于答案引用"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # 与上下文 [资料N] 对应的序号
+    rank: int
+    chunk_id: Optional[str] = None
+    course_id: Optional[str] = None
+    text: Optional[str] = None
+    source: Optional[str] = None
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
+    # 召回分数，含义由 score_type 决定
+    recall_score: Optional[float] = None
+    # 重排分数，仅 hybrid_rerank 模式有值
+    rerank_score: Optional[float] = None
+    score_type: Optional[str] = None
+    retrieval_mode: Optional[str] = None
+
+
+class CitationItem(BaseModel):
+    """回答中真正引用到的证据"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    evidence_index: int
+    chunk_id: Optional[str] = None
+    course_id: Optional[str] = None
+    source: Optional[str] = None
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
+    recall_score: Optional[float] = None
+    rerank_score: Optional[float] = None
+    score_type: Optional[str] = None
+
+
+class RetrievalStats(BaseModel):
+    """检索可观测信息，便于评估与排查"""
+
+    recall_ms: Optional[float] = None
+    rerank_ms: Optional[float] = None
+    total_ms: Optional[float] = None
+    embedding_calls: int = 0
+    rerank_calls: int = 0
+
+
+class QAAnswerResponse(BaseModel):
+    """V2 问答响应：候选证据与有效引用的显式区分"""
+
+    question: str
+    answer: str
+    course_id: str
+    retrieval_mode: str
+    # insufficient / no_citation / cited
+    citation_status: str
+    insufficient: bool = False
+    evidence: List[EvidenceItem] = Field(default_factory=list)
+    citations: List[CitationItem] = Field(default_factory=list)
+    retrieval: RetrievalStats = Field(default_factory=RetrievalStats)
 
 
 # ========== 课程管理 ==========

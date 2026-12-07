@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from studylens.api.courses import router as courses_router
 from studylens.api.qa import router as qa_router
+from studylens.api.qa_v2 import router as qa_v2_router
 from studylens.api.tasks import router as tasks_router
 
 APP_NAME = "StudyLens-AI API"
@@ -56,5 +57,6 @@ def health():
 
 
 app.include_router(qa_router)
+app.include_router(qa_v2_router)
 app.include_router(courses_router)
 app.include_router(tasks_router)

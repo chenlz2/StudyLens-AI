@@ -49,6 +49,7 @@ class TestAskSuccess(APITestBase):
             "question": QUESTION,
             "answer": "根据 [资料1]，文档加载器用于把不同来源数据转为 Document。",
             "course_id": COURSE_ID,
+            "retrieval_mode": "dense",
             "sources": [
                 {
                     "id": 1,
@@ -76,6 +77,8 @@ class TestAskSuccess(APITestBase):
         body = response.json()
         self.assertEqual(body["course_id"], COURSE_ID)
         self.assertEqual(body["question"], QUESTION)
+        # retrieval_mode 必须被响应模型保留，不能被 Schema 过滤
+        self.assertEqual(body["retrieval_mode"], "dense")
         self.assertEqual(len(body["sources"]), 1)
         self.assertEqual(body["sources"][0]["start_time"], 0.46)
         self.assertEqual(body["sources"][0]["end_time"], 6.0)
