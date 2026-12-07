@@ -14,6 +14,7 @@ RAG 检索批量评估（支持 dense / bm25 / hybrid 三种模式）
 并只读查询 Milvus，需先启动服务。
 """
 import argparse
+import inspect
 import json
 import os
 import time
@@ -74,6 +75,39 @@ def _normalize_item(item):
     }
 
 
+def _accepts_stats(func):
+    """判断检索函数是否接受 stats 参数（默认闭包接受，测试注入的简单函数可能不接受）。"""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+
+    return "stats" in parameters or any(
+        param.kind is param.VAR_KEYWORD for param in parameters.values()
+    )
+
+
+def _record_stats(result, retrieve_fn, stats=None):
+    """
+    回填耗时与 API 调用次数。
+
+    优先使用本次调用传入的 stats；没有时退回 last_stats；
+    测试注入的普通函数两者都没有，则保持 0 / None。
+    """
+    if not stats:
+        stats = getattr(retrieve_fn, "last_stats", None) or {}
+
+    result["recall_ms"] = stats.get("recall_ms")
+    result["rerank_ms"] = stats.get("rerank_ms")
+    result["api_calls"] = (
+        int(stats.get("embedding_calls", 0))
+        + int(stats.get("rerank_calls", 0))
+    )
+
+    # 返回实际使用的 stats，供调用方读取候选主键等信息
+    return stats
+
+
 def evaluate_question(item, top_k, retrieve_fn=retrieve):
     """
     评估单个问题，返回逐题结果字典。
@@ -93,6 +127,14 @@ def evaluate_question(item, top_k, retrieve_fn=retrieve):
         "precision": None,
         "reciprocal_rank": None,
         "elapsed_ms": None,
+        # 拆分耗时：召回（向量化 + 检索）与 Rerank 分开记录
+        "recall_ms": None,
+        "rerank_ms": None,
+        # 本题的 Embedding + Rerank 调用次数（BM25 为 0）
+        "api_calls": 0,
+        # hybrid_rerank 的 RRF 候选（Top-N）及其召回率，用于区分“候选没召回”与“排序不佳”
+        "candidate_chunk_ids": [],
+        "candidate_recall": None,
         "error": None,
     }
 
@@ -101,15 +143,25 @@ def evaluate_question(item, top_k, retrieve_fn=retrieve):
         return result
 
     started = time.perf_counter()
+    stats = {}
     try:
-        raw_results = retrieve_fn(
-            question["question"],
-            question["course_id"],
-            top_k=top_k,
-        )
+        if _accepts_stats(retrieve_fn):
+            raw_results = retrieve_fn(
+                question["question"],
+                question["course_id"],
+                top_k=top_k,
+                stats=stats,
+            )
+        else:
+            raw_results = retrieve_fn(
+                question["question"],
+                question["course_id"],
+                top_k=top_k,
+            )
     except Exception as exc:  # 单题失败不影响其余题目
         result["error"] = f"{type(exc).__name__}: {exc}"
         result["elapsed_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        _record_stats(result, retrieve_fn, stats)
         return result
 
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -129,6 +181,16 @@ def evaluate_question(item, top_k, retrieve_fn=retrieve):
     result["precision"] = metrics.precision_at_k(retrieved_ids, relevant, top_k)
     result["reciprocal_rank"] = metrics.reciprocal_rank(retrieved_ids, relevant)
     result["elapsed_ms"] = elapsed_ms
+    stats = _record_stats(result, retrieve_fn, stats)
+
+    # 如果检索函数回填了 RRF 候选，额外统计候选召回率
+    candidate_ids = stats.get("candidate_ids") if stats else None
+    if candidate_ids:
+        result["candidate_chunk_ids"] = [str(cid) for cid in candidate_ids]
+        result["candidate_recall"] = metrics.recall_at_k(
+            result["candidate_chunk_ids"], relevant, len(candidate_ids),
+        )
+
     return result
 
 
@@ -163,6 +225,37 @@ def _build_summary(
     precision_avg = (sum(precisions) / len(precisions)) if precisions else None
     mrr = (sum(rrs) / len(rrs)) if rrs else 0.0
 
+    # API 调用与分阶段耗时汇总（仅统计有值的题目，失败题调用次数仍计入总数）
+    api_calls = sum(int(r.get("api_calls") or 0) for r in evaluated)
+    recall_times = [
+        r["recall_ms"] for r in evaluated if r.get("recall_ms") is not None
+    ]
+    rerank_times = [
+        r["rerank_ms"] for r in evaluated if r.get("rerank_ms") is not None
+    ]
+    total_times = [
+        r["elapsed_ms"] for r in evaluated if r.get("elapsed_ms") is not None
+    ]
+
+    recall_avg_ms = (
+        round(sum(recall_times) / len(recall_times), 2) if recall_times else None
+    )
+    rerank_avg_ms = (
+        round(sum(rerank_times) / len(rerank_times), 2) if rerank_times else None
+    )
+    total_avg_ms = (
+        round(sum(total_times) / len(total_times), 2) if total_times else None
+    )
+
+    candidate_recalls = [
+        r["candidate_recall"] for r in evaluated
+        if r.get("candidate_recall") is not None
+    ]
+    candidate_recall_avg = (
+        round(sum(candidate_recalls) / len(candidate_recalls), 4)
+        if candidate_recalls else None
+    )
+
     return {
         "retrieval_mode": mode,
         # bm25 模式不调用 Embedding，这里显式置空，避免误读
@@ -170,7 +263,7 @@ def _build_summary(
         # 仅 hybrid 模式记录融合参数，方便复现
         "retrieval_params": (
             {"candidates": candidates, "rrf_k": rrf_k}
-            if mode == "hybrid" else None
+            if mode in ("hybrid", "hybrid_rerank") else None
         ),
         "dataset_version": version,
         "dataset_path": os.path.abspath(dataset_path),
@@ -185,6 +278,13 @@ def _build_summary(
         "recall_not_applicable_count": not_applicable,
         "precision_avg": precision_avg,
         "mrr": mrr,
+        # API 调用与分阶段耗时：失败题的 0 调用也如实计入
+        "api_calls": api_calls,
+        "recall_avg_ms": recall_avg_ms,
+        "rerank_avg_ms": rerank_avg_ms,
+        "total_avg_ms": total_avg_ms,
+        # 仅 hybrid_rerank 有意义：RRF 候选集的召回率
+        "candidate_recall_avg": candidate_recall_avg,
     }
 
 
@@ -201,22 +301,30 @@ def _default_retrieve(mode, candidates, rrf_k):
     """
     按模式构造默认检索函数。
 
-    - dense：直接复用原有 retrieve（保持基线行为）；
-    - bm25 / hybrid：把模式参数绑定进闭包，保持 evaluate_question 的调用签名不变。
+    - dense / bm25 / hybrid / hybrid_rerank：把模式参数绑定进闭包，
+      保持 evaluate_question 的调用签名不变；
+    - 每次调用后把耗时与 API 次数挂到 _retrieve.last_stats，
+      供 evaluate_question 记录到逐题结果里。
     """
-    if mode == "dense":
-        return retrieve
-
     def _retrieve(question, course_id, top_k=5):
-        return retrieve(
-            question,
-            course_id,
-            top_k=top_k,
-            mode=mode,
-            candidates=candidates,
-            rrf_k=rrf_k,
-        )
+        stats = {}
+        try:
+            if mode == "dense":
+                return retrieve(question, course_id, top_k=top_k, stats=stats)
 
+            return retrieve(
+                question,
+                course_id,
+                top_k=top_k,
+                mode=mode,
+                candidates=candidates,
+                rrf_k=rrf_k,
+                stats=stats,
+            )
+        finally:
+            _retrieve.last_stats = stats
+
+    _retrieve.last_stats = {}
     return _retrieve
 
 
@@ -274,7 +382,7 @@ def evaluate_dataset(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="StudyLens-AI RAG 检索评估（dense / bm25 / hybrid）"
+        description="StudyLens-AI RAG 检索评估（dense / bm25 / hybrid / hybrid_rerank）"
     )
     parser.add_argument(
         "--dataset",
@@ -334,6 +442,10 @@ def main():
           f"(不适用 {summary['recall_not_applicable_count']} 题)")
     print(f"Precision@{summary['top_k']} 平均: {summary['precision_avg']}")
     print(f"MRR          : {summary['mrr']}")
+    print(f"API 调用     : {summary['api_calls']} 次（失败 {summary['error_count']} 题）")
+    print(f"召回耗时均值 : {summary['recall_avg_ms']} ms")
+    print(f"Rerank 耗时  : {summary['rerank_avg_ms']} ms")
+    print(f"总耗时均值   : {summary['total_avg_ms']} ms")
     print(f"报告已保存   : {os.path.abspath(output_path)}")
 
 

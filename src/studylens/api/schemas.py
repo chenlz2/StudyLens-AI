@@ -63,6 +63,10 @@ class SourceItem(BaseModel):
     course_id: Optional[str] = None
     text: Optional[str] = None
     score: Optional[float] = None
+    # 分数类型：cosine / bm25 / rrf，避免把不同量纲的分数统一当相似度
+    score_type: Optional[str] = None
+    # hybrid_rerank 模式下的重排分数（原始召回分仍在 score）
+    rerank_score: Optional[float] = None
     source: Optional[str] = None
     start_time: Optional[float] = None
     end_time: Optional[float] = None

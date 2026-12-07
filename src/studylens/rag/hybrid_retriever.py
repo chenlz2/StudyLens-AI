@@ -1,24 +1,29 @@
 """
-混合检索：dense / bm25 / hybrid
+混合检索：dense / bm25 / hybrid / hybrid_rerank
 
 分工：
 - dense：原有语义检索，走旧 Collection，与 baseline 保持一致（实际逻辑仍在 retriever.py）；
 - bm25：Milvus 原生全文检索，只查新 Collection，不需要调用 Embedding；
-- hybrid：Dense + BM25 各取若干候选，用 RRFRanker 融合后返回 Top-K。
+- hybrid：Dense + BM25 各取若干候选，用 RRFRanker 融合后返回 Top-K；
+- hybrid_rerank：RRF 融合后的 Top-N 候选再交给 Rerank 模型二次排序。
 
 分数语义（不要混为一谈）：
-- score_type=cousine → 余弦相似度（越大越相似，[-1, 1]）
-- score_type=bm25    → BM25 关键词得分（越大越相关，无固定上界）
-- score_type=rrf     → RRF 融合分（只表示排序融合结果，不是概率/准确率）
+- score_type=cosine → 余弦相似度（越大越相似，[-1, 1]）
+- score_type=bm25   → BM25 关键词得分（越大越相关，无固定上界）
+- score_type=rrf    → RRF 融合分（只表示排序融合结果，不是概率/准确率）
+- rerank_score      → Rerank 模型给出的相对相关性（仅在本次请求内可比）
 """
+from time import perf_counter
+
 from pymilvus import AnnSearchRequest, RRFRanker
 
 from studylens.rag.embedding import embed_query
 from studylens.rag.hybrid_store import HYBRID_COLLECTION_NAME, SPARSE_FIELD_NAME
+from studylens.rag.reranker import rerank_documents
 from studylens.rag.vector_store import build_course_filter, connect_milvus
 
 # 支持的检索模式
-VALID_MODES = ("dense", "bm25", "hybrid")
+VALID_MODES = ("dense", "bm25", "hybrid", "hybrid_rerank")
 
 # 每一路检索的候选数量（融合前）
 DEFAULT_CANDIDATES = 10
@@ -107,6 +112,41 @@ def _normalize_hits(raw_results, mode):
     return records
 
 
+def _hybrid_search(
+    client, dense_vector, question, expr, route_limit, limit, rrf_k=DEFAULT_RRF_K
+):
+    """
+    执行 Dense + BM25 两路检索并做 RRF 融合（供 hybrid 与 hybrid_rerank 共用）。
+
+    route_limit: 每一路检索的候选数量
+    limit: hybrid_search 最终返回条数
+    """
+    requests = [
+        AnnSearchRequest(
+            data=[dense_vector],
+            anns_field="vector",
+            param={"metric_type": "COSINE"},
+            limit=route_limit,
+            expr=expr,
+        ),
+        AnnSearchRequest(
+            data=[question],
+            anns_field=SPARSE_FIELD_NAME,
+            param={"metric_type": "BM25"},
+            limit=route_limit,
+            expr=expr,
+        ),
+    ]
+
+    return client.hybrid_search(
+        collection_name=HYBRID_COLLECTION_NAME,
+        reqs=requests,
+        ranker=RRFRanker(rrf_k),
+        limit=limit,
+        output_fields=_OUTPUT_FIELDS,
+    )
+
+
 def retrieve_hybrid(
     question,
     course_id,
@@ -114,6 +154,7 @@ def retrieve_hybrid(
     mode="hybrid",
     candidates=DEFAULT_CANDIDATES,
     rrf_k=DEFAULT_RRF_K,
+    stats=None,
 ):
     """
     在指定课程内执行 bm25 或 hybrid 检索。
@@ -122,18 +163,20 @@ def retrieve_hybrid(
         question: 用户问题
         course_id: 课程唯一标识，两路检索都会带上该过滤条件
         top_k: 最终返回条数
-        mode: "bm25" 或 "hybrid"（dense 请走 retriever.retrieve）
+        mode: "bm25" 或 "hybrid"（dense / hybrid_rerank 请走 retriever.retrieve）
         candidates: 每一路检索的候选数量
         rrf_k: RRFRanker 的平滑参数，默认 60
+        stats: 可选 dict，用于回填 API 调用次数与耗时（评估模块使用）
 
     Returns:
         list[dict]：统一检索结果结构，带 score_type 区分分数含义
     """
     _validate(question, course_id, top_k, mode, candidates, rrf_k)
 
-    if mode == "dense":
-        # dense 走旧 Collection，由 retriever.py 负责，这里直接拒绝避免绕开基线
-        raise ValueError("dense 模式请使用 retriever.retrieve")
+    if mode not in ("bm25", "hybrid"):
+        raise ValueError(f"retrieve_hybrid 不处理 {mode!r} 模式")
+
+    started = perf_counter()
 
     # 课程过滤表达式由统一函数生成，两路检索共用
     expr = build_course_filter(course_id)
@@ -155,33 +198,81 @@ def retrieve_hybrid(
                 filter=expr,
             )
         else:
-            # 两路候选：Dense 余弦 + BM25 稀疏
-            requests = [
-                AnnSearchRequest(
-                    data=[dense_vector],
-                    anns_field="vector",
-                    param={"metric_type": "COSINE"},
-                    limit=candidates,
-                    expr=expr,
-                ),
-                AnnSearchRequest(
-                    data=[question],
-                    anns_field=SPARSE_FIELD_NAME,
-                    param={"metric_type": "BM25"},
-                    limit=candidates,
-                    expr=expr,
-                ),
-            ]
-
-            raw_results = client.hybrid_search(
-                collection_name=HYBRID_COLLECTION_NAME,
-                reqs=requests,
-                ranker=RRFRanker(rrf_k),
-                limit=top_k,
-                output_fields=_OUTPUT_FIELDS,
+            raw_results = _hybrid_search(
+                client, dense_vector, question, expr,
+                route_limit=candidates, limit=top_k, rrf_k=rrf_k,
             )
 
-        return _normalize_hits(raw_results, mode)
+        results = _normalize_hits(raw_results, mode)
 
     finally:
         client.close()
+
+    if stats is not None:
+        stats["embedding_calls"] = 1 if mode == "hybrid" else 0
+        stats["rerank_calls"] = 0
+        stats["recall_ms"] = round((perf_counter() - started) * 1000, 2)
+        stats["rerank_ms"] = 0.0
+
+    return results
+
+
+def retrieve_hybrid_rerank(
+    question,
+    course_id,
+    top_k=5,
+    candidates=DEFAULT_CANDIDATES,
+    rrf_k=DEFAULT_RRF_K,
+    stats=None,
+):
+    """
+    hybrid_rerank：Dense + BM25 → RRF 融合取 candidates 条 → Rerank → top_k。
+
+    Args:
+        candidates: RRF 融合后送入 Rerank 的候选数量（可配置）
+        top_k: Rerank 之后最终返回条数（可配置）
+        stats: 可选 dict，回填 embedding_calls / rerank_calls / recall_ms / rerank_ms
+    """
+    _validate(question, course_id, top_k, "hybrid_rerank", candidates, rrf_k)
+
+    expr = build_course_filter(course_id)
+    started = perf_counter()
+
+    # ① 问题向量化（本流程唯一一次 Embedding）
+    dense_vector = embed_query(question)
+
+    # ② 两路检索 + RRF，先拿 candidates 条候选
+    client = connect_milvus()
+    try:
+        raw_results = _hybrid_search(
+            client, dense_vector, question, expr,
+            route_limit=candidates, limit=candidates, rrf_k=rrf_k,
+        )
+        candidate_docs = _normalize_hits(raw_results, "hybrid")
+    finally:
+        client.close()
+
+    recall_ms = round((perf_counter() - started) * 1000, 2)
+
+    # ③ Rerank 二次排序，只保留 top_k；course_id 用于防止跨课程混入
+    rerank_started = perf_counter()
+    reranked = rerank_documents(
+        question,
+        candidate_docs,
+        top_n=top_k,
+        course_id=course_id,
+    )
+    rerank_ms = round((perf_counter() - rerank_started) * 1000, 2)
+
+    if stats is not None:
+        stats["embedding_calls"] = 1
+        stats["rerank_calls"] = 1
+        stats["recall_ms"] = recall_ms
+        stats["rerank_ms"] = rerank_ms
+        # 记录 RRF 候选主键，评估时用于区分“候选召回不足”与“排序不佳”
+        stats["candidate_ids"] = [
+            str(doc.get("id")) for doc in candidate_docs
+            if doc.get("id") is not None
+        ]
+
+    return reranked

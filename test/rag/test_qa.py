@@ -194,6 +194,7 @@ class TestAnswerQuestionFlow(unittest.TestCase):
             "text",
             "score",
             "score_type",
+            "rerank_score",
             "source",
             "start_time",
             "end_time",

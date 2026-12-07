@@ -335,6 +335,142 @@ class TestRetrievalModes(unittest.TestCase):
             er._default_output_path("hybrid", 5),
             os.path.join("data", "evaluation", "results", "hybrid_top5.json"),
         )
+        self.assertEqual(
+            er._default_output_path("hybrid_rerank", 5),
+            os.path.join("data", "evaluation", "results", "hybrid_rerank_top5.json"),
+        )
+
+
+class TestHybridRerankEvaluation(unittest.TestCase):
+    """hybrid_rerank 的分阶段耗时与 API 调用统计"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dataset_path = os.path.join(self.tmp.name, "ds.json")
+        self.report_path = os.path.join(self.tmp.name, "report.json")
+
+        dataset = {
+            "version": "1.0",
+            "questions": [
+                {
+                    "question_id": "q1",
+                    "course_id": "c1",
+                    "question": "已标注",
+                    "relevant_chunk_ids": [100],
+                    "label_status": "confirmed",
+                },
+            ],
+        }
+        with open(self.dataset_path, "w", encoding="utf-8") as f:
+            json.dump(dataset, f, ensure_ascii=False)
+
+    def test_timings_and_api_calls_recorded(self):
+        def fake_retrieve(question, course_id, top_k=5, **kwargs):
+            kwargs["stats"].update({
+                "embedding_calls": 1,
+                "rerank_calls": 1,
+                "recall_ms": 12.5,
+                "rerank_ms": 345.6,
+            })
+            return [{"id": 100}]
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path,
+            mode="hybrid_rerank", retrieve_fn=fake_retrieve,
+        )
+
+        result = report["results"][0]
+        self.assertEqual(result["api_calls"], 2)
+        self.assertEqual(result["recall_ms"], 12.5)
+        self.assertEqual(result["rerank_ms"], 345.6)
+
+        summary = report["summary"]
+        self.assertEqual(summary["retrieval_mode"], "hybrid_rerank")
+        self.assertEqual(summary["api_calls"], 2)
+        self.assertEqual(summary["recall_avg_ms"], 12.5)
+        self.assertEqual(summary["rerank_avg_ms"], 345.6)
+        self.assertIsInstance(summary["total_avg_ms"], float)
+        self.assertEqual(
+            summary["retrieval_params"], {"candidates": 10, "rrf_k": 60},
+        )
+
+    def test_candidate_recall_recorded(self):
+        """RRF 候选召回率用于区分“候选不足”与“排序不佳”"""
+
+        def fake_retrieve(question, course_id, top_k=5, **kwargs):
+            kwargs["stats"].update({
+                "embedding_calls": 1,
+                "rerank_calls": 1,
+                "recall_ms": 10.0,
+                "rerank_ms": 20.0,
+                # 候选 10 条，命中 1 条（relevant 共 2 条）
+                "candidate_ids": [100, 900, 901, 902, 903, 904, 905, 906, 907, 908],
+            })
+            return [{"id": 900}]
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path,
+            mode="hybrid_rerank", retrieve_fn=fake_retrieve,
+        )
+
+        result = report["results"][0]
+        # 候选里有相关资料（100），但最终 top1 是 900 → 属于“排序不佳”
+        self.assertEqual(result["candidate_recall"], 1.0)
+        self.assertEqual(result["recall"], 0.0)
+        self.assertEqual(len(result["candidate_chunk_ids"]), 10)
+        self.assertEqual(report["summary"]["candidate_recall_avg"], 1.0)
+
+    def test_candidate_recall_from_last_stats(self):
+        """闭包式的默认检索函数通过 last_stats 暴露候选主键"""
+
+        def fake_retrieve(question, course_id, top_k=5):
+            return [{"id": 900}]
+
+        fake_retrieve.last_stats = {
+            "embedding_calls": 1,
+            "rerank_calls": 1,
+            "candidate_ids": [900, 100, 901],
+        }
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path,
+            mode="hybrid_rerank", retrieve_fn=fake_retrieve,
+        )
+
+        result = report["results"][0]
+        self.assertEqual(result["candidate_recall"], 1.0)
+        self.assertEqual(result["candidate_chunk_ids"], ["900", "100", "901"])
+        self.assertEqual(result["api_calls"], 2)
+
+    @patch("studylens.evaluation.evaluate_retrieval.retrieve")
+    def test_mode_parameter_passed_to_retriever(self, mock_retrieve):
+        def side_effect(question, course_id, top_k=5, **kwargs):
+            kwargs["stats"].update({
+                "embedding_calls": 1,
+                "rerank_calls": 1,
+                "recall_ms": 1.0,
+                "rerank_ms": 2.0,
+            })
+            return [{"id": 100}]
+
+        mock_retrieve.side_effect = side_effect
+
+        report = er.evaluate_dataset(
+            self.dataset_path, top_k=5,
+            output_path=self.report_path, mode="hybrid_rerank",
+            candidates=20, rrf_k=40,
+        )
+
+        kwargs = mock_retrieve.call_args.kwargs
+        self.assertEqual(kwargs["mode"], "hybrid_rerank")
+        self.assertEqual(kwargs["candidates"], 20)
+        self.assertEqual(kwargs["rrf_k"], 40)
+        self.assertIn("stats", kwargs)
+        self.assertEqual(report["results"][0]["api_calls"], 2)
 
 
 if __name__ == "__main__":

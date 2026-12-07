@@ -123,6 +123,8 @@ def answer_question(question, course_id, top_k=5, mode=None):
             # score 必须配合 score_type 解读，避免把 BM25/RRF 当成余弦相似度
             "score": record.get("score"),
             "score_type": record.get("score_type", "cosine"),
+            # hybrid_rerank 模式下额外提供重排分数（原始召回分仍保留在 score）
+            "rerank_score": record.get("rerank_score"),
             "source": record.get("source"),
             "start_time": record.get("start_time"),
             "end_time": record.get("end_time"),

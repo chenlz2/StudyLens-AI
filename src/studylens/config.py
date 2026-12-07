@@ -59,12 +59,12 @@ if CUDA_DLL_DIR:
     )
 
 
-# 7. 检索模式配置：dense / bm25 / hybrid
+# 7. 检索模式配置：dense / bm25 / hybrid / hybrid_rerank
 # 默认 dense，保证现有前端与 QA API 行为不变；可通过环境变量切换
 RETRIEVAL_MODE = os.getenv("RAG_RETRIEVAL_MODE", "dense").strip().lower()
 
-if RETRIEVAL_MODE not in ("dense", "bm25", "hybrid"):
+if RETRIEVAL_MODE not in ("dense", "bm25", "hybrid", "hybrid_rerank"):
     raise ValueError(
         f"RAG_RETRIEVAL_MODE 配置非法：{RETRIEVAL_MODE!r}，"
-        "可选 dense / bm25 / hybrid"
+        "可选 dense / bm25 / hybrid / hybrid_rerank"
     )

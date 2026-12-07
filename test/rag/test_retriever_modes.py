@@ -34,6 +34,7 @@ class TestModeDispatch(unittest.TestCase):
             mode="bm25",
             candidates=10,
             rrf_k=60,
+            stats=None,
         )
 
     @patch("studylens.rag.retriever.retrieve_hybrid")
@@ -52,6 +53,25 @@ class TestModeDispatch(unittest.TestCase):
             mode="hybrid",
             candidates=20,
             rrf_k=40,
+            stats=None,
+        )
+
+    @patch("studylens.rag.retriever.retrieve_hybrid_rerank")
+    def test_hybrid_rerank_delegates(self, mock_rerank):
+        mock_rerank.return_value = []
+
+        retrieve(
+            QUESTION, COURSE_ID,
+            top_k=5, mode="hybrid_rerank", candidates=20, rrf_k=30,
+        )
+
+        mock_rerank.assert_called_once_with(
+            QUESTION,
+            COURSE_ID,
+            top_k=5,
+            candidates=20,
+            rrf_k=30,
+            stats=None,
         )
 
     @patch("studylens.rag.retriever.retrieve_hybrid")

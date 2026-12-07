@@ -54,6 +54,8 @@ class TestAskSuccess(APITestBase):
                     "id": 1,
                     "text": "文档加载器提供统一接口。",
                     "score": 0.91,
+                    "score_type": "cosine",
+                    "rerank_score": 0.87,
                     "source": "2_5202b3aed5.txt",
                     "start_time": 0.46,
                     "end_time": 6.0,
@@ -77,6 +79,9 @@ class TestAskSuccess(APITestBase):
         self.assertEqual(len(body["sources"]), 1)
         self.assertEqual(body["sources"][0]["start_time"], 0.46)
         self.assertEqual(body["sources"][0]["end_time"], 6.0)
+        # 内部新增字段必须能通过响应模型，不能被过滤掉
+        self.assertEqual(body["sources"][0]["score_type"], "cosine")
+        self.assertEqual(body["sources"][0]["rerank_score"], 0.87)
 
         # 业务函数收到正确的参数，top_k 以关键字传入
         mock_answer.assert_called_once_with(QUESTION, COURSE_ID, top_k=3)
