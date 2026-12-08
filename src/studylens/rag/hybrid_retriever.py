@@ -19,8 +19,13 @@ from pymilvus import AnnSearchRequest, RRFRanker
 
 from studylens.rag.embedding import embed_query
 from studylens.rag.hybrid_store import HYBRID_COLLECTION_NAME, SPARSE_FIELD_NAME
+from studylens.rag.multimodal_store import DATA_SOURCE_ASR, resolve_data_source
 from studylens.rag.reranker import rerank_documents
-from studylens.rag.vector_store import build_course_filter, connect_milvus
+from studylens.rag.vector_store import (
+    build_course_filter,
+    connect_milvus,
+    normalize_search_hits,
+)
 
 # 支持的检索模式
 VALID_MODES = ("dense", "bm25", "hybrid", "hybrid_rerank")
@@ -70,56 +75,31 @@ def _validate(question, course_id, top_k, mode, candidates, rrf_k):
 
 def _normalize_hits(raw_results, mode):
     """
-    把 Milvus 原始检索结果整理成统一结构。
+    按检索模式确定分数量纲，再交给 vector_store 的统一归一化函数。
 
-    与 retriever._normalize_results 保持字段兼容（id/text/score/course_id/source/
-    start_time/end_time），另外补充分数类型字段，避免把不同量纲的分数混着解读。
+    字段与 dense 保持兼容（id/text/score/course_id/source/start_time/end_time），
+    另外补充分数类型字段，避免把不同量纲的分数混着解读。
     """
-    if not raw_results:
-        return []
+    if mode == "hybrid":
+        score_type = "rrf"
+    elif mode == "bm25":
+        score_type = "bm25"
+    else:
+        score_type = "cosine"
 
-    hits = raw_results[0] if raw_results else []
-
-    records = []
-    for hit in hits:
-        # entity 不存在时退化为从 hit 本身取字段
-        entity = hit.get("entity") or hit
-        score = hit.get("distance")
-
-        if mode == "hybrid":
-            score_type = "rrf"
-        elif mode == "bm25":
-            score_type = "bm25"
-        else:
-            score_type = "cosine"
-
-        records.append({
-            "id": hit.get("id", entity.get("id")),
-            "text": entity.get("text"),
-            # score 保持单一主分数字段，兼容 qa.py 等已有调用方
-            "score": score,
-            "score_type": score_type,
-            # 三种分数分开记录，缺失的用 None 明确表示
-            "dense_score": score if score_type == "cosine" else None,
-            "bm25_score": score if score_type == "bm25" else None,
-            "rrf_score": score if score_type == "rrf" else None,
-            "course_id": entity.get("course_id"),
-            "source": entity.get("source"),
-            "start_time": entity.get("start_time"),
-            "end_time": entity.get("end_time"),
-        })
-
-    return records
+    return normalize_search_hits(raw_results, score_type=score_type)
 
 
 def _hybrid_search(
-    client, dense_vector, question, expr, route_limit, limit, rrf_k=DEFAULT_RRF_K
+    client, dense_vector, question, expr, route_limit, limit, rrf_k=DEFAULT_RRF_K,
+    collection_name=HYBRID_COLLECTION_NAME, output_fields=None,
 ):
     """
     执行 Dense + BM25 两路检索并做 RRF 融合（供 hybrid 与 hybrid_rerank 共用）。
 
     route_limit: 每一路检索的候选数量
     limit: hybrid_search 最终返回条数
+    collection_name / output_fields: 参数化集合配置，多模态集合复用同一实现
     """
     requests = [
         AnnSearchRequest(
@@ -139,11 +119,11 @@ def _hybrid_search(
     ]
 
     return client.hybrid_search(
-        collection_name=HYBRID_COLLECTION_NAME,
+        collection_name=collection_name,
         reqs=requests,
         ranker=RRFRanker(rrf_k),
         limit=limit,
-        output_fields=_OUTPUT_FIELDS,
+        output_fields=list(output_fields or _OUTPUT_FIELDS),
     )
 
 
@@ -155,6 +135,8 @@ def retrieve_hybrid(
     candidates=DEFAULT_CANDIDATES,
     rrf_k=DEFAULT_RRF_K,
     stats=None,
+    target=None,
+    query_vector=None,
 ):
     """
     在指定课程内执行 bm25 或 hybrid 检索。
@@ -167,6 +149,8 @@ def retrieve_hybrid(
         candidates: 每一路检索的候选数量
         rrf_k: RRFRanker 的平滑参数，默认 60
         stats: 可选 dict，用于回填 API 调用次数与耗时（评估模块使用）
+        target: 可选 RetrievalTarget，默认 ASR 数据来源（保持原行为）
+        query_vector: 可选，已计算好的问题向量；评估时复用同一向量，避免重复 Embedding
 
     Returns:
         list[dict]：统一检索结果结构，带 score_type 区分分数含义
@@ -176,31 +160,36 @@ def retrieve_hybrid(
     if mode not in ("bm25", "hybrid"):
         raise ValueError(f"retrieve_hybrid 不处理 {mode!r} 模式")
 
+    target = target or resolve_data_source(DATA_SOURCE_ASR)
     started = perf_counter()
 
     # 课程过滤表达式由统一函数生成，两路检索共用
     expr = build_course_filter(course_id)
 
     # hybrid 需要把问题转成 Dense 向量；bm25 不需要 Embedding
-    dense_vector = embed_query(question) if mode == "hybrid" else None
+    dense_vector = None
+    if mode == "hybrid":
+        dense_vector = query_vector or embed_query(question)
 
     client = connect_milvus()
     try:
         if mode == "bm25":
             # 原生全文检索：直接传原始文本，Milvus 用同一个 analyzer 生成查询稀疏向量
             raw_results = client.search(
-                collection_name=HYBRID_COLLECTION_NAME,
+                collection_name=target.hybrid_collection,
                 data=[question],
                 anns_field=SPARSE_FIELD_NAME,
                 search_params={"metric_type": "BM25"},
                 limit=top_k,
-                output_fields=_OUTPUT_FIELDS,
+                output_fields=list(target.output_fields),
                 filter=expr,
             )
         else:
             raw_results = _hybrid_search(
                 client, dense_vector, question, expr,
                 route_limit=candidates, limit=top_k, rrf_k=rrf_k,
+                collection_name=target.hybrid_collection,
+                output_fields=target.output_fields,
             )
 
         results = _normalize_hits(raw_results, mode)
@@ -224,6 +213,8 @@ def retrieve_hybrid_rerank(
     candidates=DEFAULT_CANDIDATES,
     rrf_k=DEFAULT_RRF_K,
     stats=None,
+    target=None,
+    query_vector=None,
 ):
     """
     hybrid_rerank：Dense + BM25 → RRF 融合取 candidates 条 → Rerank → top_k。
@@ -232,14 +223,18 @@ def retrieve_hybrid_rerank(
         candidates: RRF 融合后送入 Rerank 的候选数量（可配置）
         top_k: Rerank 之后最终返回条数（可配置）
         stats: 可选 dict，回填 embedding_calls / rerank_calls / recall_ms / rerank_ms
+        target: 可选 RetrievalTarget，默认 ASR 数据来源（保持原行为）
+        query_vector: 可选，已计算好的问题向量；评估时复用同一向量
     """
     _validate(question, course_id, top_k, "hybrid_rerank", candidates, rrf_k)
+
+    target = target or resolve_data_source(DATA_SOURCE_ASR)
 
     expr = build_course_filter(course_id)
     started = perf_counter()
 
-    # ① 问题向量化（本流程唯一一次 Embedding）
-    dense_vector = embed_query(question)
+    # ① 问题向量化（本流程唯一一次 Embedding；传入已缓存的向量则不再调用）
+    dense_vector = query_vector or embed_query(question)
 
     # ② 两路检索 + RRF，先拿 candidates 条候选
     client = connect_milvus()
@@ -247,6 +242,8 @@ def retrieve_hybrid_rerank(
         raw_results = _hybrid_search(
             client, dense_vector, question, expr,
             route_limit=candidates, limit=candidates, rrf_k=rrf_k,
+            collection_name=target.hybrid_collection,
+            output_fields=target.output_fields,
         )
         candidate_docs = _normalize_hits(raw_results, "hybrid")
     finally:

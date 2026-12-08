@@ -4,15 +4,36 @@ API 请求与响应模型
 校验规则尽量复用业务层已有的课程 ID 规则，避免两套标准。
 """
 from datetime import datetime
-from typing import List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 from studylens.rag.vector_store import build_course_filter
-from studylens.settings import RETRIEVAL_MODES
+from studylens.settings import DATA_SOURCES, RETRIEVAL_MODES
 
 # top_k 上限，避免一次请求返回过多片段
 MAX_TOP_K = 20
+
+
+def _validate_course_id(value):
+    """复用业务层的课程 ID 安全校验：空值、非法字符、通配符都会被拒绝"""
+    value = value.strip()
+    build_course_filter(value)
+    return value
+
+
+# QA 与 Agent 请求共享同一套课程 ID 规则，避免两处标准漂移
+CourseId = Annotated[
+    str,
+    Field(min_length=1, max_length=128, description="课程 ID"),
+    AfterValidator(_validate_course_id),
+]
 
 
 class QARequest(BaseModel):
@@ -24,12 +45,7 @@ class QARequest(BaseModel):
         max_length=2000,
         description="用户问题",
     )
-    course_id: str = Field(
-        ...,
-        min_length=1,
-        max_length=128,
-        description="课程 ID",
-    )
+    course_id: CourseId
     top_k: int = Field(
         default=5,
         ge=1,
@@ -44,14 +60,6 @@ class QARequest(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("问题不能为空")
-        return value
-
-    @field_validator("course_id")
-    @classmethod
-    def validate_course_id(cls, value):
-        """复用业务层的课程 ID 安全校验"""
-        value = value.strip()
-        build_course_filter(value)
         return value
 
 
@@ -180,8 +188,249 @@ class QAAnswerResponse(BaseModel):
     retrieval: RetrievalStats = Field(default_factory=RetrievalStats)
 
 
-# ========== 课程管理 ==========
+# ========== Agent 学习任务 ==========
 
+
+class AgentRunRequest(BaseModel):
+    """复杂学习任务请求"""
+
+    task: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="学习任务，如知识解释、知识点总结",
+    )
+    course_id: CourseId
+    mode: Optional[str] = Field(
+        default=None,
+        description="检索模式：dense / bm25 / hybrid / hybrid_rerank",
+    )
+    thread_id: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="会话标识；相同 thread_id 复用同一份会话状态",
+    )
+    # 学习技能：显式指定时按该技能的步骤与证据约束执行；不传则保持原有行为
+    skill: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="学习技能名：course-summary / interview-preparation / quiz-generation",
+    )
+
+    @field_validator("task")
+    @classmethod
+    def validate_task(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("学习任务不能为空")
+        return value
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value):
+        if value is None:
+            return None
+
+        mode = value.strip().lower()
+        if mode not in RETRIEVAL_MODES:
+            raise ValueError(
+                f"不支持的检索模式：{value!r}，可选 {' / '.join(RETRIEVAL_MODES)}"
+            )
+        return mode
+
+    @field_validator("thread_id")
+    @classmethod
+    def validate_thread_id(cls, value):
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class VerificationInfo(BaseModel):
+    """证据验证与引用审计结果"""
+
+    evidence_count: int = 0
+    # 通过课程与文本校验、可被引用的证据编号
+    citable_indices: List[int] = Field(default_factory=list)
+    # 被拒绝的证据及原因（课程不匹配、文本为空）
+    rejected: List[Dict[str, Any]] = Field(default_factory=list)
+    # 任务关键词被证据覆盖的比例
+    coverage: float = 0.0
+    sufficient: bool = False
+    reason: Optional[str] = None
+    citation_count: int = 0
+    # 回答中编号越界或证据不可引用的标记
+    invalid_citations: List[int] = Field(default_factory=list)
+    # 引用编号有效但内容不支持的句子
+    unsupported_claims: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class AgentRunResponse(BaseModel):
+    """Agent 任务响应：规划、证据、引用与执行预算全部可见"""
+
+    thread_id: str
+    task: str
+    course_id: str
+    retrieval_mode: str
+    answer: str
+    # insufficient / no_citation / cited / failed
+    citation_status: str
+    # 整体执行结果：completed / partial / insufficient / failed
+    status: str = "completed"
+    evidence: List[EvidenceItem] = Field(default_factory=list)
+    citations: List[CitationItem] = Field(default_factory=list)
+    plan: List[str] = Field(default_factory=list)
+    queries: List[str] = Field(default_factory=list)
+    verification: VerificationInfo = Field(default_factory=VerificationInfo)
+    retries: int = 0
+    # 模型请求的工具调用次数（含被 Middleware 拦截的）
+    tool_calls: int = 0
+    # 真正执行的工具次数
+    tool_executions: int = 0
+    # 工具执行但业务失败（或工具抛错）的次数
+    tool_failures: int = 0
+    # 被 Middleware 在执行前拦截的次数
+    tool_blocked: int = 0
+    errors: List[str] = Field(default_factory=list)
+    finished: bool = False
+    # 本次任务实际使用的学习技能（未使用为 None）
+    skill: Optional[str] = None
+
+
+class SkillInfo(BaseModel):
+    """一个可加载的学习技能"""
+
+    name: str
+    description: str
+    triggers: List[str] = Field(default_factory=list)
+
+
+# ========== DeepAgents 复杂学习任务（实验性） ==========
+
+
+class DeepAgentRunRequest(BaseModel):
+    """DeepAgents 复杂学习任务请求"""
+
+    task: str = Field(
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="学习任务：整理核心知识点、代码示例、面试题与视频时间戳",
+    )
+    course_id: CourseId
+    mode: Optional[str] = Field(
+        default=None,
+        description="检索模式：dense / bm25 / hybrid / hybrid_rerank",
+    )
+    # 数据来源与检索模式是两个独立维度，不合并成一个参数
+    data_source: Optional[str] = Field(
+        default=None,
+        description="检索数据来源：asr（默认）/ multimodal（ASR+OCR）",
+    )
+
+    @field_validator("task")
+    @classmethod
+    def validate_task(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("学习任务不能为空")
+        return value
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value):
+        if value is None:
+            return None
+
+        mode = value.strip().lower()
+        if mode not in RETRIEVAL_MODES:
+            raise ValueError(
+                f"不支持的检索模式：{value!r}，可选 {' / '.join(RETRIEVAL_MODES)}"
+            )
+        return mode
+
+    @field_validator("data_source")
+    @classmethod
+    def validate_data_source(cls, value):
+        if value is None:
+            return None
+
+        source = value.strip().lower()
+        if source not in DATA_SOURCES:
+            raise ValueError(
+                f"不支持的数据来源：{value!r}，可选 {' / '.join(DATA_SOURCES)}"
+            )
+        return source
+
+
+class DeepAgentEvidenceItem(EvidenceItem):
+    """DeepAgents 证据：额外保留多模态来源，便于追溯到真实画面帧"""
+
+    modalities: List[str] = Field(default_factory=list)
+    frame_ids: List[str] = Field(default_factory=list)
+    frame_timestamps: List[float] = Field(default_factory=list)
+    ocr_covered: bool = False
+    window_id: Optional[str] = None
+
+
+class DeepAgentCitationItem(CitationItem):
+    """DeepAgents 引用：与证据同源，同样保留画面追踪字段"""
+
+    modalities: List[str] = Field(default_factory=list)
+    frame_ids: List[str] = Field(default_factory=list)
+    frame_timestamps: List[float] = Field(default_factory=list)
+    ocr_covered: bool = False
+    window_id: Optional[str] = None
+
+
+class DeepAgentBudgetInfo(BaseModel):
+    """执行预算与耗时：检索工具按角色拆分，证据读取独立计量"""
+
+    tool_calls: int = 0
+    tool_blocked: int = 0
+    main_tool_calls: int = 0
+    main_tool_blocked: int = 0
+    main_tool_limit: int = 0
+    subagent_tool_calls: int = 0
+    subagent_tool_blocked: int = 0
+    subagent_tool_limit: int = 0
+    evidence_reads: int = 0
+    evidence_read_limit: int = 0
+    task_delegation_limit: int = 0
+    tool_executions: int = 0
+    tool_failures: int = 0
+    timeout_s: float = 0.0
+    elapsed_ms: Optional[float] = None
+    model_call_limit_main: int = 0
+    model_call_limit_subagent: int = 0
+
+
+class DeepAgentRunResponse(BaseModel):
+    """DeepAgents 学习任务响应：报告 + 证据 + 引用 + 预算 + 执行状态"""
+
+    task: str
+    course_id: str
+    retrieval_mode: str
+    # asr / multimodal：实际使用的数据来源
+    data_source: str
+    answer: str
+    # completed / partial / insufficient / failed / budget_exhausted / index_unavailable
+    status: str
+    # cited / no_citation / insufficient / failed
+    citation_status: str
+    evidence: List[DeepAgentEvidenceItem] = Field(default_factory=list)
+    citations: List[DeepAgentCitationItem] = Field(default_factory=list)
+    # 编号越界或证据不可引用的 [资料N]
+    invalid_citations: List[int] = Field(default_factory=list)
+    # 框架 write_todos 留下的任务清单
+    todos: List[Dict[str, Any]] = Field(default_factory=list)
+    budget: DeepAgentBudgetInfo = Field(default_factory=DeepAgentBudgetInfo)
+    errors: List[str] = Field(default_factory=list)
+    finished: bool = False
+
+
+# ========== 课程管理 ==========
 
 class CourseResponse(BaseModel):
     """课程详情，字段与 courses 表一一对应"""

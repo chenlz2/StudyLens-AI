@@ -1,28 +1,17 @@
 """
-运行时配置兼容层
+运行时环境准备（HF_HOME / CUDA DLL）
 
-P0 起配置字段统一收敛到 studylens.settings；
-本模块继续导出原有常量，保证现有模块与测试无需改动。
+原 config.py 兼容层删除后，这些必要的导入期副作用统一由本模块承担：
+- HF_HOME 为空时回退到默认缓存目录，并写入环境变量；
+- 配置了 CUDA DLL 目录时注册 DLL 搜索路径并保留句柄；
+- 导出 ASR 运行时参数（Whisper 模型名、设备、计算精度）。
 
-注意事项：
-- 保留 HF_HOME 环境变量注入与 CUDA DLL 目录注册的副作用；
-- 不在导入阶段加载模型、连接数据库或调用付费 API。
+约束：不在导入阶段加载模型、连接数据库或调用付费 API。
 """
 import os
 from pathlib import Path
 
-from studylens.paths import PROJECT_ROOT
 from studylens.settings import DEFAULT_HF_HOME, settings
-
-__all__ = [
-    "PROJECT_ROOT",
-    "HF_HOME",
-    "WHISPER_MODEL",
-    "DEVICE",
-    "COMPUTE_TYPE",
-    "CUDA_DLL_DIR",
-    "RETRIEVAL_MODE",
-]
 
 WHISPER_MODEL = settings.whisper_model
 DEVICE = settings.device.lower()
@@ -44,6 +33,3 @@ if CUDA_DLL_DIR:
 
     os.environ["PATH"] = str(dll_path) + os.pathsep + os.environ.get("PATH", "")
     _DLL_HANDLES.append(os.add_dll_directory(str(dll_path)))
-
-# 检索模式：dense / bm25 / hybrid / hybrid_rerank（默认 dense）
-RETRIEVAL_MODE = settings.rag_retrieval_mode

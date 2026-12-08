@@ -8,7 +8,6 @@
   不持有请求级 Session 或 ORM 实例
 """
 import logging
-import os
 import re
 import threading
 from datetime import datetime
@@ -25,6 +24,7 @@ from studylens.db.models import (
     ProcessingTask,
 )
 from studylens.db.session import SessionLocal
+from studylens.settings import current_settings
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +33,8 @@ _heavy_lock = threading.Lock()
 
 
 def max_active_tasks():
-    """pending + running 任务数上限，防止等待队列无限增长"""
-    return int(os.getenv("MAX_ACTIVE_TASKS", "3"))
+    """pending + running 任务数上限，防止等待队列无限增长（MAX_ACTIVE_TASKS）"""
+    return current_settings().max_active_tasks
 
 
 def sanitize_error(message, limit=500):

@@ -1,4 +1,4 @@
-"""
+﻿"""
 自动化视频处理与批量知识入库 Pipeline
 
 串联：视频校验/元数据 → 音频提取 → 语音识别 → 转录保存 → 向量化入库。
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from studylens.asr.transcriber import transcribe_audio
 from studylens.media.audio import extract_audio
-from studylens.media.medata import get_video_metadata
+from studylens.media.metadata import get_video_metadata
 from studylens.paths import PROJECT_ROOT
 from studylens.rag.ingestion import course_exists, ingest_course
 from studylens.rag.vector_store import build_course_filter, connect_milvus
@@ -402,7 +402,7 @@ def _video_fingerprint(video_path):
 def _current_pipeline_config():
     """当前处理配置指纹，配置变化后旧缓存不再复用"""
     # 延迟导入，避免 Pipeline 导入时触发不必要的配置副作用
-    from studylens.config import COMPUTE_TYPE, DEVICE, WHISPER_MODEL
+    from studylens.runtime_env import COMPUTE_TYPE, DEVICE, WHISPER_MODEL
 
     return {
         "whisper_model": WHISPER_MODEL,

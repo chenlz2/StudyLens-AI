@@ -1,5 +1,6 @@
 
-from studylens.rag.embedding import embed_query,search_vectors
+from studylens.rag.embedding import embed_query
+from studylens.rag.vector_store import search_vectors
 
 from studylens.rag.vector_store import (
     connect_milvus

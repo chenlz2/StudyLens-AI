@@ -6,7 +6,6 @@
 - 校验失败/数据库失败时清理本次产生的目录，清理失败会记录日志
 """
 import logging
-import os
 import re
 import shutil
 import uuid
@@ -15,6 +14,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from studylens.paths import PROJECT_ROOT
+from studylens.settings import current_settings
 
 logger = logging.getLogger(__name__)
 
@@ -25,12 +25,10 @@ VIDEO_INPUT_ROOT = PROJECT_ROOT / "data" / "input"
 # 每次读取 1 MiB，避免一次性把整个视频读入内存
 CHUNK_SIZE = 1024 * 1024
 
-DEFAULT_MAX_UPLOAD_MB = 500
-
 
 def max_upload_bytes():
     """上传大小上限，可通过 UPLOAD_MAX_MB 配置，默认 500 MiB"""
-    return int(os.getenv("UPLOAD_MAX_MB", str(DEFAULT_MAX_UPLOAD_MB))) * 1024 * 1024
+    return current_settings().upload_max_mb * 1024 * 1024
 
 
 def new_course_id():

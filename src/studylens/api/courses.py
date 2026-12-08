@@ -1,4 +1,4 @@
-"""
+﻿"""
 课程管理接口
 
 - 列表（分页）、详情、修改课程名称、处理任务查询
@@ -46,7 +46,7 @@ from studylens.db.models import (
     ProcessingTask,
 )
 from studylens.db.session import get_db
-from studylens.media.medata import get_video_metadata
+from studylens.media.metadata import get_video_metadata
 from studylens.tasks import max_active_tasks, run_processing_task
 
 logger = logging.getLogger(__name__)

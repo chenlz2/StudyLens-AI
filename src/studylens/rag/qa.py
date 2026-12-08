@@ -10,7 +10,7 @@
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from studylens.config import RETRIEVAL_MODE
+from studylens.settings import settings
 from studylens.evidence import extract_citations
 from studylens.rag.llm import get_chat_model
 from studylens.rag.retrieval_service import RetrievalService
@@ -102,7 +102,7 @@ def answer_question(question, course_id, top_k=5, mode=None):
     """
 
     # ① 未显式指定时使用配置中的检索模式
-    active_mode = mode or RETRIEVAL_MODE
+    active_mode = mode or settings.rag_retrieval_mode
 
     # ② 复用 Retriever：参数校验、向量化、限定课程检索都由它完成
     results = retrieve(question, course_id, top_k=top_k, mode=active_mode)

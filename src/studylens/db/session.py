@@ -2,17 +2,18 @@
 MySQL 数据库连接与会话管理
 
 - SQLAlchemy 2.x 同步 Engine，PyMySQL 驱动
-- 连接参数全部来自环境变量（.env 由 config 模块负责加载）
+- 连接参数全部来自环境变量（.env 在导入时加载）
 - 模块导入时只创建 Engine 对象，不会建立连接，更不会写入数据库
 """
 import os
 from collections.abc import Iterator
 
+from dotenv import load_dotenv
 from sqlalchemy import URL, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-# 复用 config 模块的 .env 加载逻辑，避免重复实现
-from studylens import config  # noqa: F401
+# 复用统一的 .env 加载逻辑，保证 MYSQL_* 等环境变量可用
+load_dotenv()
 
 
 class Base(DeclarativeBase):

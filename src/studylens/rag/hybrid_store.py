@@ -247,20 +247,32 @@ def build_hybrid_row(record):
     }
 
 
-def fetch_hybrid_chunk_ids(client, batch_size=1000):
-    """读取新 Collection 中已存在的主键集合，用于迁移幂等判断。"""
-    if not client.has_collection(HYBRID_COLLECTION_NAME):
+def fetch_hybrid_chunk_ids(
+    client,
+    batch_size=1000,
+    collection_name=HYBRID_COLLECTION_NAME,
+    course_filter=None,
+    id_filter=None,
+):
+    """
+    读取指定集合中已存在的主键集合，用于迁移幂等判断。
+
+    collection_name / course_filter / id_filter 可参数化，供多模态集合复用同一实现。
+    主键类型不同时过滤表达式也不同：INT64 用 id >= 0，VARCHAR 需用字符串比较。
+    """
+    if not client.has_collection(collection_name):
         return set()
 
-    client.load_collection(HYBRID_COLLECTION_NAME)
+    client.load_collection(collection_name)
 
     ids = set()
     offset = 0
+    expr = course_filter or id_filter or _ALL_ID_FILTER
 
     while True:
         page = client.query(
-            collection_name=HYBRID_COLLECTION_NAME,
-            filter=_ALL_ID_FILTER,
+            collection_name=collection_name,
+            filter=expr,
             output_fields=["id"],
             limit=batch_size,
             offset=offset,
@@ -269,7 +281,7 @@ def fetch_hybrid_chunk_ids(client, batch_size=1000):
         if not page:
             break
 
-        ids.update(int(item["id"]) for item in page)
+        ids.update(item["id"] for item in page)
 
         if len(page) < batch_size:
             break
@@ -279,9 +291,9 @@ def fetch_hybrid_chunk_ids(client, batch_size=1000):
     return ids
 
 
-def insert_hybrid_records(client, rows):
+def insert_hybrid_records(client, rows, collection_name=HYBRID_COLLECTION_NAME):
     """
-    批量写入新 Collection。
+    批量写入指定集合（默认混合检索集合）。
 
     行里已带显式主键，重复写入会因主键冲突而失败，
     因此迁移脚本会先用 fetch_hybrid_chunk_ids 跳过已存在的记录。
@@ -290,28 +302,28 @@ def insert_hybrid_records(client, rows):
         return None
 
     result = client.insert(
-        collection_name=HYBRID_COLLECTION_NAME,
+        collection_name=collection_name,
         data=rows,
     )
 
-    client.flush(collection_name=HYBRID_COLLECTION_NAME)
+    client.flush(collection_name=collection_name)
 
     return result
 
 
-def get_hybrid_stats(client):
-    """读取新 Collection 的统计信息（只读）。"""
-    if not client.has_collection(HYBRID_COLLECTION_NAME):
+def get_hybrid_stats(client, collection_name=HYBRID_COLLECTION_NAME):
+    """读取指定集合的统计信息（只读）。"""
+    if not client.has_collection(collection_name):
         return {
-            "collection_name": HYBRID_COLLECTION_NAME,
+            "collection_name": collection_name,
             "exists": False,
             "row_count": 0,
         }
 
-    stats = client.get_collection_stats(HYBRID_COLLECTION_NAME)
+    stats = client.get_collection_stats(collection_name)
 
     return {
-        "collection_name": HYBRID_COLLECTION_NAME,
+        "collection_name": collection_name,
         "exists": True,
         "row_count": int(stats.get("row_count", 0)),
     }

@@ -9,11 +9,14 @@
 - bm25：Milvus 原生 BM25 关键词检索；
 - hybrid：Dense + BM25 + RRFRanker 融合检索；
 - hybrid_rerank：RRF 候选再交给 Rerank 模型二次排序。
-默认模式仍是 dense，混合/重排模式待验收通过后再切换。
+
+数据来源（data_source）与检索模式是两个独立维度：
+- asr：现有 ASR 集合（默认，行为不变）；
+- multimodal：ASR + OCR 独立集合，索引不存在时明确报错，不静默回落。
 """
 from time import perf_counter
 
-from studylens.rag.embedding import embed_query, search_vectors
+from studylens.rag.embedding import embed_query
 from studylens.rag.hybrid_retriever import (
     DEFAULT_CANDIDATES,
     DEFAULT_RRF_K,
@@ -21,7 +24,20 @@ from studylens.rag.hybrid_retriever import (
     retrieve_hybrid,
     retrieve_hybrid_rerank,
 )
-from studylens.rag.vector_store import build_course_filter, connect_milvus
+from studylens.rag.multimodal_store import (
+    DATA_SOURCE_ASR,
+    DATA_SOURCE_MULTIMODAL,
+    STATUS_OK,
+    MultimodalIndexUnavailable,
+    multimodal_index_status,
+    resolve_data_source,
+)
+from studylens.rag.vector_store import (
+    build_course_filter,
+    connect_milvus,
+    normalize_search_hits,
+    search_vectors,
+)
 
 
 def retrieve(
@@ -32,6 +48,8 @@ def retrieve(
     candidates=DEFAULT_CANDIDATES,
     rrf_k=DEFAULT_RRF_K,
     stats=None,
+    data_source=DATA_SOURCE_ASR,
+    query_vector=None,
 ):
     """
     在指定课程内检索与问题最相关的课程片段。
@@ -44,10 +62,13 @@ def retrieve(
         candidates: hybrid 与 hybrid_rerank 模式下每一路的候选数量
         rrf_k: hybrid 与 hybrid_rerank 模式下 RRF 的平滑参数，默认 60
         stats: 可选 dict，回填耗时与 API 调用次数（评估模块使用）
+        data_source: 数据来源，asr（默认）/ multimodal；与 mode 相互独立
+        query_vector: 可选，已计算好的问题向量；评估时复用同一向量，避免重复 Embedding
 
     Returns:
         list[dict]，每条包含：
             id、text、score、course_id、source、start_time、end_time
+        multimodal 来源额外带 modalities / frame_ids / frame_timestamps 等来源字段
         bm25 / hybrid 模式额外带 score_type、dense_score、bm25_score、rrf_score
     """
 
@@ -66,7 +87,19 @@ def retrieve(
     if mode not in VALID_MODES:
         raise ValueError(f"不支持的检索模式：{mode!r}，可选 {VALID_MODES}")
 
-    # ⑤ 非 dense 模式交给混合检索模块，dense 保持原有逻辑不变
+    # ⑤ 解析数据来源（非法值在这里直接拒绝，不触达任何外部服务）
+    target = resolve_data_source(data_source)
+
+    # ⑥ 多模态来源：先确认集合与课程索引存在，再做向量化，避免无效 Embedding 请求
+    if target.data_source == DATA_SOURCE_MULTIMODAL:
+        status = multimodal_status(course_id)
+        if status != STATUS_OK:
+            raise MultimodalIndexUnavailable(
+                f"数据来源 multimodal 不可用（{status}）：集合 {target.hybrid_collection}；"
+                "不会回落到 ASR 集合"
+            )
+
+    # ⑦ 非 dense 模式交给混合检索模块，dense 保持原有逻辑不变
     if mode == "hybrid_rerank":
         # RRF 候选 → Rerank 二次排序；stats 用于评估模块记录耗时与调用次数
         return retrieve_hybrid_rerank(
@@ -76,6 +109,8 @@ def retrieve(
             candidates=candidates,
             rrf_k=rrf_k,
             stats=stats,
+            target=target,
+            query_vector=query_vector,
         )
 
     if mode != "dense":
@@ -87,30 +122,34 @@ def retrieve(
             candidates=candidates,
             rrf_k=rrf_k,
             stats=stats,
+            target=target,
+            query_vector=query_vector,
         )
 
-    # ⑥ 调用已有函数，把问题转换为向量
+    # ⑧ 调用已有函数，把问题转换为向量（已传入向量时直接复用）
     started = perf_counter()
-    query_vector = embed_query(question)
+    query_vector = query_vector or embed_query(question)
 
-    # ⑦ 连接 Milvus，并确保无论如何都关闭连接
+    # ⑨ 连接 Milvus，并确保无论如何都关闭连接
     client = connect_milvus()
     try:
-        # ⑧ 复用已有向量搜索，限定指定课程
+        # ⑩ 复用已有向量搜索，限定指定课程与目标集合
         raw_results = search_vectors(
             client,
             query_vector,
             limit=top_k,
             course_id=course_id,
+            collection_name=target.dense_collection,
+            output_fields=list(target.output_fields),
         )
 
-        # ⑨ 整理 Milvus 原始结果
-        results = _normalize_results(raw_results)
+        # ⑪ 整理 Milvus 原始结果（与 bm25/hybrid 共用同一套归一化）
+        results = normalize_search_hits(raw_results)
 
     finally:
         client.close()
 
-    # ⑩ 回填评估所需的耗时与 API 调用信息
+    # ⑫ 回填评估所需的耗时与 API 调用信息
     if stats is not None:
         stats["embedding_calls"] = 1
         stats["rerank_calls"] = 0
@@ -120,33 +159,10 @@ def retrieve(
     return results
 
 
-def _normalize_results(raw_results):
-    """
-    把 Milvus 的原始检索结果整理成统一列表结构。
-
-    Milvus 返回形如 [[{id, distance, entity:{...}}, ...]]，
-    这里兼容部分版本直接平铺字段的情况。
-    """
-
-    if not raw_results:
-        return []
-
-    # MilvusClient.search 返回二维列表，第一维对应查询向量
-    hits = raw_results[0] if raw_results else []
-
-    records = []
-    for hit in hits:
-        # entity 不存在时退化为从 hit 本身取字段
-        entity = hit.get("entity") or hit
-
-        records.append({
-            "id": hit.get("id", entity.get("id")),
-            "text": entity.get("text"),
-            "score": hit.get("distance"),
-            "course_id": entity.get("course_id"),
-            "source": entity.get("source"),
-            "start_time": entity.get("start_time"),
-            "end_time": entity.get("end_time"),
-        })
-
-    return records
+def multimodal_status(course_id):
+    """只读检查多模态索引状态（集合不存在 / 课程未入库 / 可用）。"""
+    client = connect_milvus()
+    try:
+        return multimodal_index_status(client, course_id)
+    finally:
+        client.close()

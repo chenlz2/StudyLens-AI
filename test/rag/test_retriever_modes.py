@@ -13,10 +13,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
+from studylens.rag.multimodal_store import resolve_data_source
 from studylens.rag.retriever import retrieve
 
 COURSE_ID = "jsonloader_real_001"
 QUESTION = "JSONLoader 依赖什么？"
+
+ASR_TARGET = resolve_data_source("asr")
 
 
 class TestModeDispatch(unittest.TestCase):
@@ -35,6 +38,8 @@ class TestModeDispatch(unittest.TestCase):
             candidates=10,
             rrf_k=60,
             stats=None,
+            target=ASR_TARGET,
+            query_vector=None,
         )
 
     @patch("studylens.rag.retriever.retrieve_hybrid")
@@ -54,6 +59,8 @@ class TestModeDispatch(unittest.TestCase):
             candidates=20,
             rrf_k=40,
             stats=None,
+            target=ASR_TARGET,
+            query_vector=None,
         )
 
     @patch("studylens.rag.retriever.retrieve_hybrid_rerank")
@@ -72,6 +79,8 @@ class TestModeDispatch(unittest.TestCase):
             candidates=20,
             rrf_k=30,
             stats=None,
+            target=ASR_TARGET,
+            query_vector=None,
         )
 
     @patch("studylens.rag.retriever.retrieve_hybrid")

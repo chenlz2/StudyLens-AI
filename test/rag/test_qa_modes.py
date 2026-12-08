@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 
-from studylens.config import RETRIEVAL_MODE
+from studylens.settings import settings
 from studylens.rag.qa import answer_question
 
 COURSE_ID = "c1"
@@ -47,8 +47,11 @@ class TestQaRetrievalMode(unittest.TestCase):
 
         result = answer_question(QUESTION, COURSE_ID)
 
-        self.assertEqual(mock_retrieve.call_args.kwargs["mode"], RETRIEVAL_MODE)
-        self.assertEqual(result["retrieval_mode"], RETRIEVAL_MODE)
+        self.assertEqual(
+            mock_retrieve.call_args.kwargs["mode"],
+            settings.rag_retrieval_mode,
+        )
+        self.assertEqual(result["retrieval_mode"], settings.rag_retrieval_mode)
 
     @patch("studylens.rag.qa.get_chat_model")
     @patch("studylens.rag.qa.retrieve")

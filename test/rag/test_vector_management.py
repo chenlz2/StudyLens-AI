@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 # 把项目 src 目录加入模块搜索路径，保证直接运行也能导入 studylens
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from studylens.rag.embedding import search_vectors
+from studylens.rag.vector_store import search_vectors
 from studylens.rag.ingestion import course_exists
 from studylens.rag.vector_store import (
     COLLECTION_NAME,

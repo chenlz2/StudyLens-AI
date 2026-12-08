@@ -1,4 +1,4 @@
-"""
+﻿"""
 已有真实课程登记脚本（手动执行）
 
 将已入库 Milvus 的两门课程登记到 MySQL courses 表：
@@ -26,7 +26,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from studylens.media.medata import get_video_metadata
+from studylens.media.metadata import get_video_metadata
 from studylens.rag.vector_store import connect_milvus, query_course_records
 
 # 两门真实课程与各自视频文件的对应关系（已核实存在）

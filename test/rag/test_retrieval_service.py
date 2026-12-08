@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from studylens.config import RETRIEVAL_MODE
+from studylens.settings import settings
 from studylens.rag.retrieval_service import RetrievalService
 
 COURSE_ID = "c1"
@@ -42,11 +42,11 @@ class TestSearchDefaults(unittest.TestCase):
         result = RetrievalService().search(QUESTION, COURSE_ID)
 
         kwargs = mock_retrieve.call_args.kwargs
-        self.assertEqual(kwargs["mode"], RETRIEVAL_MODE)
+        self.assertEqual(kwargs["mode"], settings.rag_retrieval_mode)
         self.assertEqual(kwargs["top_k"], 5)
         self.assertEqual(kwargs["candidates"], 10)
         self.assertEqual(kwargs["rrf_k"], 60)
-        self.assertEqual(result.retrieval_mode, RETRIEVAL_MODE)
+        self.assertEqual(result.retrieval_mode, settings.rag_retrieval_mode)
 
     @patch("studylens.rag.retrieval_service.retrieve")
     def test_explicit_mode_and_top_k_forwarded(self, mock_retrieve):

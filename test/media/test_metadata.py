@@ -1,4 +1,4 @@
-from studylens.media.medata import get_video_metadata
+﻿from studylens.media.metadata import get_video_metadata
 from studylens.paths import INPUT_DIR
 
 # 调用函数测试

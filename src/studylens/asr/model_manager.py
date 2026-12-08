@@ -2,7 +2,7 @@
 from faster_whisper import WhisperModel
 import ctranslate2
 
-from studylens.config import (
+from studylens.runtime_env import (
     WHISPER_MODEL,
     DEVICE,
     COMPUTE_TYPE,

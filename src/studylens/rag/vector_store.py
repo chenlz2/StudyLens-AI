@@ -20,6 +20,16 @@ VECTOR_DIMENSION = 1024
 # 从而在拼接过滤表达式时排除引号、空格、通配符等注入字符
 COURSE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
+# 多模态集合额外返回的来源追踪字段（旧集合没有这些字段）
+_EXTRA_METADATA_FIELDS = (
+    "modalities",
+    "frame_ids",
+    "frame_timestamps",
+    "asr_segment_ids",
+    "ocr_covered",
+    "window_id",
+)
+
 
 def build_course_filter(course_id):
     """
@@ -49,6 +59,140 @@ def connect_milvus():
     )
 
     return client
+
+
+# ==============================
+# 检索与结果归一化
+# ==============================
+
+def search_vectors(
+    client,
+    query_vector,
+    limit=5,
+    course_id=None,
+    collection_name=None,
+    output_fields=None,
+):
+    """
+    根据问题向量检索相似课程内容（Dense）。
+
+    从 embedding.py 迁入：本函数只依赖 Milvus 集合与过滤表达式，
+    与向量化无关，放在向量存储边界更合理。
+
+    Args:
+        client: Milvus 客户端
+        query_vector: 用户问题的向量
+        limit: 返回最相似的结果数量
+        course_id: 可选。传入时只检索指定课程；
+                   不传时保持原有全库检索行为。
+        collection_name: 可选。默认旧集合；多模态集合通过该参数复用同一实现。
+        output_fields: 可选。默认与旧集合一致的字段；多模态集合需要额外来源字段。
+    """
+
+    # 检查向量维度
+    if len(query_vector) != VECTOR_DIMENSION:
+        raise ValueError(
+            f"向量维度错误：期望 {VECTOR_DIMENSION}，"
+            f"实际 {len(query_vector)}"
+        )
+
+    # 只有传入课程 ID 时才追加安全构造的过滤条件，
+    # 不传时 search_kwargs 为空，保持原有调用行为
+    search_kwargs = {}
+    if course_id is not None:
+        search_kwargs["filter"] = build_course_filter(course_id)
+
+    # 执行向量检索
+    results = client.search(
+        collection_name=collection_name or COLLECTION_NAME,
+
+        # 查询向量
+        data=[query_vector],
+
+        # 指定要搜索的向量字段
+        anns_field="vector",
+
+        # 返回最相似的 limit 条数据
+        limit=limit,
+
+        # 使用余弦相似度
+        search_params={
+            "metric_type": "COSINE",
+            "params": {},
+        },
+
+        # 返回匹配记录的其他字段
+        output_fields=output_fields or [
+            "text",
+            "course_id",
+            "source",
+            "start_time",
+            "end_time",
+        ],
+
+        # 可选：指定课程过滤条件
+        **search_kwargs,
+    )
+
+    return results
+
+
+def normalize_search_hits(raw_results, score_type=None):
+    """
+    把 MilvusClient.search 的原始返回整理成统一 dict 列表。
+
+    dense / bm25 / hybrid 共用同一套整理逻辑，避免两份实现漂移。
+
+    Args:
+        raw_results: client.search 的二维返回
+        score_type: 为 None 时保持 dense 的原始字段（只有 score）；
+                    传入余弦/bm25/rrf 时额外补充分数量纲字段。
+
+    说明：Milvus 返回形如 [[{id, distance, entity:{...}}, ...]]，
+    这里兼容部分版本直接平铺字段的情况。
+    """
+
+    if not raw_results:
+        return []
+
+    # MilvusClient.search 返回二维列表，第一维对应查询向量
+    hits = raw_results[0] if raw_results else []
+
+    records = []
+    for hit in hits:
+        # entity 不存在时退化为从 hit 本身取字段
+        entity = hit.get("entity") or hit
+        score = hit.get("distance")
+
+        record = {
+            "id": hit.get("id", entity.get("id")),
+            "text": entity.get("text"),
+            # score 保持单一主分数字段，兼容 qa.py 等已有调用方
+            "score": score,
+            "course_id": entity.get("course_id"),
+            "source": entity.get("source"),
+            "start_time": entity.get("start_time"),
+            "end_time": entity.get("end_time"),
+        }
+
+        # 多模态集合会额外返回来源追踪字段；旧集合没有这些字段时不补空值，
+        # 保持 dense 结果结构与之前完全一致。
+        for field in _EXTRA_METADATA_FIELDS:
+            if field in entity:
+                record[field] = entity.get(field)
+
+        if score_type is not None:
+            record.update({
+                "score_type": score_type,
+                # 三种分数分开记录，缺失的用 None 明确表示
+                "dense_score": score if score_type == "cosine" else None,
+                "bm25_score": score if score_type == "bm25" else None,
+                "rrf_score": score if score_type == "rrf" else None,
+            })
+
+        records.append(record)
+
+    return records
 
 
 # ==============================

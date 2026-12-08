@@ -68,7 +68,7 @@ class APITestBase(unittest.TestCase):
 class TestAnswerSuccess(APITestBase):
     """正常返回：候选证据与有效引用显式分离"""
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_evidence_and_citations_separated(self, mock_answer):
         mock_answer.return_value = make_answer_payload()
 
@@ -98,7 +98,7 @@ class TestAnswerSuccess(APITestBase):
             QUESTION, COURSE_ID, top_k=2, mode=None
         )
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_mode_forwarded(self, mock_answer):
         mock_answer.return_value = make_answer_payload()
 
@@ -118,7 +118,7 @@ class TestAnswerSuccess(APITestBase):
 class TestAnswerInsufficient(APITestBase):
     """资料不足"""
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_insufficient_response(self, mock_answer):
         mock_answer.return_value = {
             "question": QUESTION,
@@ -155,7 +155,7 @@ class TestAnswerInsufficient(APITestBase):
 class TestAnswerValidation(APITestBase):
     """请求校验失败返回 422，不进入业务函数"""
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_invalid_mode_rejected(self, mock_answer):
         response = self.client.post(
             "/api/v2/qa/answer",
@@ -169,7 +169,7 @@ class TestAnswerValidation(APITestBase):
         self.assertEqual(response.status_code, 422)
         mock_answer.assert_not_called()
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_invalid_course_id_rejected(self, mock_answer):
         response = self.client.post(
             "/api/v2/qa/answer",
@@ -179,7 +179,7 @@ class TestAnswerValidation(APITestBase):
         self.assertEqual(response.status_code, 422)
         mock_answer.assert_not_called()
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_empty_question_rejected(self, mock_answer):
         response = self.client.post(
             "/api/v2/qa/answer",
@@ -193,7 +193,7 @@ class TestAnswerValidation(APITestBase):
 class TestAnswerErrors(APITestBase):
     """业务与系统异常映射"""
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_value_error_returns_400(self, mock_answer):
         mock_answer.side_effect = ValueError("课程 ID 非法")
 
@@ -205,7 +205,7 @@ class TestAnswerErrors(APITestBase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["detail"], "课程 ID 非法")
 
-    @patch("studylens.api.qa_v2.answer_with_citations")
+    @patch("studylens.api.qa.answer_with_citations")
     def test_unexpected_error_returns_503_without_leak(self, mock_answer):
         mock_answer.side_effect = RuntimeError(
             "Incorrect API key sk-should-not-leak"

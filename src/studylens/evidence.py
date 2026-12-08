@@ -10,10 +10,26 @@
 """
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 # 与 qa.build_context 的编号格式保持一致：[资料1]、[资料 1]
 CITATION_PATTERN = re.compile(r"\[资料\s*(\d+)\]")
+
+
+def _split_modalities(value) -> Tuple[str, ...]:
+    """
+    归一化模态字段。
+
+    Milvus 里存储为 "asr+ocr" 字符串，本地 Mock 也可能给列表；
+    这里统一成元组，避免调用方各自判断类型。
+    """
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return tuple(part for part in value.split("+") if part)
+    if isinstance(value, (list, tuple)):
+        return tuple(str(part) for part in value if part)
+    return (str(value),)
 
 
 @dataclass(frozen=True)
@@ -35,6 +51,12 @@ class Evidence:
     retrieval_mode: str = "dense"
     # 在本次检索结果中的序号，与上下文中的 [资料N] 一一对应
     rank: int = 0
+    # 多模态来源信息：仅 multimodal 数据来源有值；ASR 来源保持默认空值
+    modalities: Tuple[str, ...] = ()
+    frame_ids: Tuple[str, ...] = ()
+    frame_timestamps: Tuple[float, ...] = ()
+    ocr_covered: bool = False
+    window_id: Optional[str] = None
 
     @classmethod
     def from_record(cls, record, mode="dense", rank=0):
@@ -55,6 +77,11 @@ class Evidence:
             score_type=record.get("score_type", "cosine"),
             retrieval_mode=mode,
             rank=rank,
+            modalities=_split_modalities(record.get("modalities")),
+            frame_ids=tuple(record.get("frame_ids") or ()),
+            frame_timestamps=tuple(record.get("frame_timestamps") or ()),
+            ocr_covered=bool(record.get("ocr_covered")),
+            window_id=record.get("window_id"),
         )
 
     def to_context_dict(self):
@@ -82,6 +109,12 @@ class Citation:
     recall_score: Optional[float]
     rerank_score: Optional[float]
     score_type: Optional[str]
+    # 多模态来源信息随引用一并传递，保证引用可追溯到真实画面帧
+    modalities: Tuple[str, ...] = ()
+    frame_ids: Tuple[str, ...] = ()
+    frame_timestamps: Tuple[float, ...] = ()
+    ocr_covered: bool = False
+    window_id: Optional[str] = None
 
     @classmethod
     def from_evidence(cls, evidence, evidence_index):
@@ -95,6 +128,11 @@ class Citation:
             recall_score=evidence.recall_score,
             rerank_score=evidence.rerank_score,
             score_type=evidence.score_type,
+            modalities=evidence.modalities,
+            frame_ids=evidence.frame_ids,
+            frame_timestamps=evidence.frame_timestamps,
+            ocr_covered=evidence.ocr_covered,
+            window_id=evidence.window_id,
         )
 
 

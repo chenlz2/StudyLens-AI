@@ -1,6 +1,6 @@
 
-from studylens.config import (
-    PROJECT_ROOT,
+from studylens.paths import PROJECT_ROOT
+from studylens.runtime_env import (
     HF_HOME,
     WHISPER_MODEL,
     DEVICE,
