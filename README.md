@@ -4,7 +4,7 @@
 
 面向技术课程学习场景：上传视频 → 转录/关键帧/OCR → 切片与向量化 → 多路检索 → 回答带真实证据与视频时间戳。
 
-> 说明：本项目是个人求职作品，真实跑通过全链路（含付费 Embedding/Reranker/LLM 调用），但不做公网部署、无登录鉴权。文中所有指标均来自本仓库内真实执行记录，未实现的写在「已知局限」。
+> 说明：本项目是个人作品，真实跑通过全链路（含付费 Embedding/Reranker/LLM 调用），但不做公网部署、无登录鉴权。文中所有指标均来自本仓库内真实执行记录，未实现的写在「已知局限」。
 
 ## 1. 项目背景与核心功能
 
@@ -96,7 +96,7 @@ Studylens-AI/
 ├─ skills/            # 三个 SKILL.md（技能是约束文件，不是可执行代码）
 ├─ frontend/          # Vue 3 + TS 单页应用（课程中心/上传/任务/学习工作台）
 ├─ scripts/           # 启动、隧道、导入、多模态入库与评估、真实验收脚本
-├─ docs/              # P5/P6 学习说明、INTERVIEW.md
+├─ docs/              # P5/P6 技术设计与实现说明
 ├─ test/              # 离线安全测试（默认不触真实服务）
 ├─ data/              # 视频/音频/转录/OCR缓存/评估结果（gitignore）
 └─ configs/.env.example
@@ -104,18 +104,19 @@ Studylens-AI/
 
 ## 5. 环境配置与启动
 
-前置：Windows + PowerShell 5.1、Python 3.11（本项目用 `E:\p\anda_\envs\studylens\python.exe`）、Node 18+、MySQL 3306、Milvus（当前通过 SSH 隧道访问 127.0.0.1:19530）。
+前置：Windows + PowerShell 5.1、Python 3.11、Node 18+、MySQL 3306、Milvus（默认通过 SSH 隧道访问 `127.0.0.1:19530`）。
+下文的 `python` 指你本机的虚拟环境解释器（如 `python`、`py -3.11` 或某个 conda 环境中的 python）。
 
 ```powershell
 # 依赖
-& "E:\p\anda_\envs\studylens\python.exe" -m pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 cd frontend; npm ci
 
 # 配置：复制 configs/.env.example 为 .env，填入 MySQL / Milvus / Embedding / Chat / (可选)OCR
 # 真实密钥不纳入版本管理
 
 # 后端
-& "E:\p\anda_\envs\studylens\python.exe" -m uvicorn studylens.main:app --app-dir src --host 127.0.0.1 --port 8000
+python -m uvicorn studylens.main:app --app-dir src --host 127.0.0.1 --port 8000
 
 # 前端
 cd frontend; npm run dev        # http://127.0.0.1:5173
@@ -123,6 +124,10 @@ cd frontend; npm run dev        # http://127.0.0.1:5173
 # 一键（含 MySQL/Milvus 隧道/前后端检查）
 双击 start.bat
 ```
+
+> Milvus 隧道：`scripts/start_milvus_tunnel.ps1` 不包含任何服务器地址。请通过环境变量
+> `MILVUS_TUNNEL_HOST` / `MILVUS_TUNNEL_USER`，或本地文件 `scripts/.milvus_tunnel.local.ps1`（已 gitignore）配置；
+> 密码由 ssh 交互输入，不入库。
 
 主要接口：
 
@@ -155,7 +160,7 @@ flowchart TB
         A1[courses / uploads / tasks API]
         A2[qa API]
         A3[agent API /api/v2/agent]
-        P1[Pipeline 编排]
+        P1[Pipeline 编排（ASR 路径）]
         P2[后台任务认领]
     end
 
@@ -176,16 +181,18 @@ flowchart TB
         S2[faster-whisper 本地]
         S3[RapidOCR 远程服务]
         S4[Embedding / Reranker / LLM API]
+        S5[多模态离线脚本<br/>OCR / 融合 / 入库]
     end
 
     FE -->|Axios + Vite Proxy| BE
     A1 --> P2 --> P1
     P1 --> S1
     P1 --> S2
-    P1 --> S3
     P1 --> S4
     P1 --> M2
-    P1 --> M3
+    S5 --> S3
+    S5 --> S4
+    S5 --> M3
     A1 --> M1
     A2 --> R1
     A3 --> R4 --> R1
@@ -201,7 +208,13 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    subgraph INGEST["写路径（离线/后台）"]
+    subgraph UPLOAD["写路径 A：上传后台任务（只做 ASR）"]
+        U1[ASR JSON 片段] --> U2[切片 chunk]
+        U2 --> U3[批量 Embedding]
+        U3 --> U4[(Milvus ASR 集合)]
+    end
+
+    subgraph OFFLINE["写路径 B：多模态离线脚本（不随上传自动触发）"]
         I1[ASR JSON 片段] --> I3[时间对齐融合]
         I2[OCR 帧 JSON] --> I3
         I3 --> I4[LearningContext]
@@ -209,7 +222,6 @@ flowchart LR
         I5 --> I6[切片 chunk]
         I6 --> I7[批量 Embedding]
         I7 --> I8[(Milvus 多模态集合)]
-        I6 --> I9[(Milvus ASR 集合)]
     end
 
     subgraph QUERY["读路径（在线）"]
@@ -218,11 +230,14 @@ flowchart LR
         Q2 -->|multimodal| Q4{索引状态?}
         Q4 -->|index_unavailable| Q9[明确报错，不回落]
         Q4 -->|ok| Q5[多模态集合]
-        Q3 --> Q6[模式: dense / bm25 / hybrid]
+        Q3 --> Q6{检索模式}
         Q5 --> Q6
-        Q6 --> Q7[RRF k=60 融合]
-        Q7 --> Q8[可选 Reranker]
-        Q8 --> Q10[Top-5 Evidence]
+        Q6 -->|dense / bm25 单路| Q10[Top-5 Evidence]
+        Q6 -->|hybrid| Q7[RRF k=60 融合]
+        Q6 -->|hybrid_rerank| Q7
+        Q7 --> Q8[重排 Reranker]
+        Q7 -->|仅 hybrid，不重排| Q10
+        Q8 --> Q10
         Q10 --> Q11[上下文 + LLM]
         Q11 --> Q12[引用审计 [资料N]]
         Q12 --> Q13[回答 + 时间戳/模态/帧]
@@ -249,7 +264,7 @@ flowchart TD
 
 ## 7. 真实检索评估结果
 
-来自 P4.1 真实入库（多模态集合 41 个切片）与 12 道人工标注题的四组对比（同一问题向量复用，Top-5，候选 10，RRF k=60）：
+来自 P4.1 真实入库（多模态集合 41 个切片）与 12 道评估题的四组对比（同一问题向量复用，Top-5，候选 10，RRF k=60）：
 
 | 组 | 数据来源 | 检索模式 | Recall@5 | Precision@5 | MRR | 证据命中率 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -267,13 +282,15 @@ flowchart TD
 - 该实验是「整体融合方案对比」：ASR-only 24 切片、融合后 41 切片，**切片粒度本身变了**，不能把全部差异归因于 OCR。
 - OCR 只覆盖 410–500 秒（首尾有效帧跨度 55 秒，占全片 5.41%），不代表连续画面覆盖率。
 - 样本仅 12 题（6 画面相关/4 普通/2 无答案），属于小样本工程验证，不代表泛化性能。
+- 评估题与「相关 chunk 映射」是在 AI 辅助下依据真实 ASR/OCR 原文构造的，逐题可人工核验；**没有做双人独立复核**，因此不应表述为严格意义上的人工标注基准。
+- 本轮只评估检索层（Recall/Precision/MRR/证据命中），**没有** LLM 参与的答案质量或幻觉率评估。
 
 ## 8. 演示说明（无截图环境下的复现路径）
 
 1. `start.bat` 启动 → 打开 <http://127.0.0.1:5173>；
 2. 上传页选一个课程视频，观察任务中心从 `pending → running → completed`，上传进度只代表传输进度；
 3. 课程中心进入学习工作台：左侧视频、右侧提问；提问后回答带 `[资料N]`，点击来源跳转到对应秒数；
-4. 切到 `mode=hybrid_rerank`、`data_source=multimodal` 提问，来源会带帧时间戳；若该课程没有多模态索引，接口返回 `index_unavailable`，页面提示索引不可用；
+4. 用接口验证检索模式与数据来源（**前端暂未提供切换入口**）：`POST /api/qa/ask` 传 `"mode":"hybrid_rerank"`、`"data_source":"multimodal"`，来源会带帧时间戳；若该课程没有多模态索引，返回 `index_unavailable`；
 5. Agent 入口（后端 Swagger `POST /api/v2/agent/run`，带 `skill=interview-preparation`）返回规划、证据、引用与预算统计；
 6. MCP：`python -m studylens.mcp.client --course-id <id> --question "..."` 打印工具清单与检索结果。
 
@@ -283,8 +300,8 @@ flowchart TD
 
 ```powershell
 # 后端（默认不触真实 MySQL/Milvus/付费 API）
-& "E:\p\anda_\envs\studylens\python.exe" -m pytest -q
-& "E:\p\anda_\envs\studylens\python.exe" -m ruff check src test
+python -m pytest -q
+python -m ruff check src test
 
 # 前端
 cd frontend; npm run typecheck; npm run build
@@ -297,13 +314,16 @@ cd frontend; npm run typecheck; npm run build
 **已知局限（真实存在，未实现）**
 
 1. 本地单用户、无登录鉴权、无公网部署；CORS 仅放行本地前端。
-2. 前端只接了课程/上传/任务/问答；Agent、Skills、MCP、多模态索引状态**只有后端接口**，未做界面。
+2. 前端只接了课程/上传/任务/问答；**检索模式切换、数据来源切换、Agent / Skills / MCP 入口、多模态索引状态**均只有后端接口，需要通过 Swagger 或 curl 演示。
 3. 多模态索引由离线脚本构建，**未接入上传后台任务**；OCR 依赖远程服务与 SSH 隧道，覆盖范围取决于采样策略（本项目验证课程只覆盖 410–500 秒）。
 4. 任务使用 `BackgroundTasks` 单进程串行，无队列/断点续跑/自动重试；服务重启后中断任务需人工核查。
 5. 无课程删除闭环（MySQL/Milvus/本地文件一致性未做）；失败任务重试接口未实现。
 6. DeepAgents 两轮真实任务（partial / failed）均未产出带引用的完整报告，标记为实验性，不进入正式入口。
 7. Skills 选择只有「显式指定 + 关键词命中」，未用真实 LLM 验证输出合规性。
 8. 检索评估为 12 题小样本，无 LLM 参与的答案质量/幻觉率评估。
+9. 引用审计是**结构性校验**（编号范围、课程归属、文本非空），**不保证引用在语义上真正支持该结论**，语义正确性仍需人工核对。
+10. Agent 的 `thread_id` 使用进程内 Checkpointer（MemorySaver），**不跨服务重启持久化**，重启后会话状态丢失。
+11. 预算分两层，不是同一个计数器：业务侧是工具调用/模型调用/图步数上限（Middleware + 业务预算对象）；真实验收脚本另有一层 HTTP 请求硬预算（在 `httpx.send` 层发送前拦截，失败请求同样计数）。
 
 **未来扩展（尚未开始，不在本次交付内）**
 
@@ -322,4 +342,4 @@ cd frontend; npm run typecheck; npm run build
 
 ## 版本
 
-v2.0（P0–P6：多模态入库与评估、LangGraph Agent、Skills、MCP；DeepAgents 实验性）
+v1.0.0（P0–P6：上传与 ASR 入库、RAG 问答与引用、多模态入库与检索评估、LangGraph Agent、Skills、MCP；DeepAgents 为实验性，不进入正式入口）
