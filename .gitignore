@@ -59,5 +59,6 @@ data/fusion/
 # DeepAgents 真实验收现场（含真实课程文本与调用明细，不纳入版本管理）
 data/deepagent_runs/
 
-# 本地服务器/隧道个人配置（含真实主机与账号，不纳入版本管理）
+# 本地服务器/隧道/解释器个人配置（含真实主机、账号与本机路径，不纳入版本管理）
 scripts/.milvus_tunnel.local.ps1
+scripts/.studylens_local.ps1

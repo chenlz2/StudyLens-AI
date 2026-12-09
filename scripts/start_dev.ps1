@@ -12,7 +12,12 @@ $ErrorActionPreference = "Stop"
 
 # Auto-locate project root from this script's location (scripts/ -> parent).
 $ROOT = Split-Path $PSScriptRoot -Parent
-$PYTHON = "E:\p\anda_\envs\studylens\python.exe"
+$LOCAL_CONFIG = Join-Path $PSScriptRoot ".studylens_local.ps1"
+if (Test-Path $LOCAL_CONFIG) { . $LOCAL_CONFIG }
+if (-not $PYTHON) {
+    $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pythonCmd) { $PYTHON = $pythonCmd.Source } else { $PYTHON = "python" }
+}
 $CHECK = Join-Path $PSScriptRoot "check_services.ps1"
 $TUNNEL = Join-Path $PSScriptRoot "start_milvus_tunnel.ps1"
 

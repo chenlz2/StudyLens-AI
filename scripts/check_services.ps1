@@ -6,7 +6,12 @@
 # dot-sourced by start_all.ps1 to reuse the helper functions.
 
 $ROOT = Split-Path $PSScriptRoot -Parent
-$PYTHON = "E:\p\anda_\envs\studylens\python.exe"
+$LOCAL_CONFIG = Join-Path $PSScriptRoot ".studylens_local.ps1"
+if (Test-Path $LOCAL_CONFIG) { . $LOCAL_CONFIG }
+if (-not $PYTHON) {
+    $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pythonCmd) { $PYTHON = $pythonCmd.Source } else { $PYTHON = "python" }
+}
 
 function Test-PortListening {
     param([int]$Port)

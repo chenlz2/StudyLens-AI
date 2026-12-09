@@ -11,12 +11,12 @@
 - Chunk 数量：Milvus 只读查询实际记录数
 - 处理状态：completed（两门课程均已真实完成入库）
 
-用法（在项目根目录）：
+用法（在项目根目录；python 指向已安装依赖的虚拟环境）：
   # dry-run：只打印将写入的数据，不连接 MySQL
-  & "E:\p\anda_\envs\studylens\python.exe" scripts\import_existing_courses.py --dry-run
+  python scripts\import_existing_courses.py --dry-run
 
   # 真实写入（需先执行 alembic upgrade head 建表；已存在的课程自动跳过）
-  & "E:\p\anda_\envs\studylens\python.exe" scripts\import_existing_courses.py
+  python scripts\import_existing_courses.py
 """
 import argparse
 import json
