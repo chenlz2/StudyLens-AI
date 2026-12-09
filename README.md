@@ -294,7 +294,7 @@ flowchart TD
 5. Agent 入口（后端 Swagger `POST /api/v2/agent/run`，带 `skill=interview-preparation`）返回规划、证据、引用与预算统计；
 6. MCP：`python -m studylens.mcp.client --course-id <id> --question "..."` 打印工具清单与检索结果。
 
-> 截图位：`docs/images/` 目前为空，交付时建议补「学习工作台」「任务中心」「Swagger Agent 调用」三张图。
+> 截图位：`docs/images/` 目前为空，补「学习工作台」「任务中心」「Swagger Agent 调用」三张图。
 
 ## 9. 自动化验证
 
